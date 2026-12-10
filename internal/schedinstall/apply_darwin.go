@@ -15,12 +15,12 @@ import (
 // hangs the install.
 const launchctlTimeout = 10 * time.Second
 
-// File modes for the written artifacts. The launchd plist is world-readable
-// because launchd reads it and it carries no secret (the token lives in hush,
+// Modes for the written artifacts and their parent directories. The launchd
+// plist uses mode 0o644 and carries no secret (the token lives in hush,
 // ADR-0005); the supervise config is owner-only — it too names but never carries
 // a secret, so there is no reason to widen it.
 const (
-	launchAgentsDirPerm os.FileMode = 0o755
+	launchAgentsDirPerm os.FileMode = 0o750
 	launchAgentsPerm    os.FileMode = 0o644
 	superviseDirPerm    os.FileMode = 0o700
 	superviseFilePerm   os.FileMode = 0o600
@@ -99,8 +99,7 @@ func writeArtifacts(plistFile string, p ApplyParams) error {
 	if err := os.MkdirAll(filepath.Dir(plistFile), launchAgentsDirPerm); err != nil {
 		return fmt.Errorf("schedinstall: create LaunchAgents dir: %w", err)
 	}
-	// The launchd plist is world-readable by design (launchd reads it); it names
-	// the token but carries no value (ADR-0005).
+	// The launchd plist names the token and carries no value (ADR-0005).
 	if err := writeFileExact(plistFile, []byte(p.PlistBody), launchAgentsPerm); err != nil {
 		return fmt.Errorf("schedinstall: write plist: %w", err)
 	}
