@@ -33,7 +33,7 @@ import (
 
 const (
 	// dbDirPerm is the mode for a disposable job-DB parent directory.
-	dbDirPerm = 0o755
+	dbDirPerm = 0o750
 
 	// backfillCap fires only the single most-recent missed bucket on a supervised
 	// restart — the bounded catch-up every Lucid daemon shares (ADR-0004) — so a

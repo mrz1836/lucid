@@ -174,6 +174,9 @@ it loses no truth: the bell and tripwire jobs re-enqueue from
 `chain.json`. It is therefore no part of the record set or the backup
 set above, and lives **outside** the `~/.lucid/` Ledger (default under
 the OS user-config dir, overridable via `--db` / `LUCID_SCHEDULER_DB`).
+When a daemon creates a job database parent directory, it requests mode
+`0750` subject to the process umask. A pre-existing directory retains its
+configured permissions.
 `~/.lucid/` stays the exclusive home of the record.
 
 ## The helper role
@@ -410,6 +413,10 @@ are env-only, never `lucid.json` fields.
 | `lucid scheduler install --out <dir>` | Render + lint + **write** the two files to `<dir>`. No load. Portable. |
 | `lucid scheduler install --apply` | Write the plist to `~/Library/LaunchAgents/`, the supervise config to `~/.hush/supervisors/lucid-scheduler.toml`, then `launchctl bootstrap` and verify. **macOS only.** |
 | `lucid scheduler uninstall` | `launchctl bootout` + remove the plist (idempotent). `--dry-run` previews. |
+
+If `~/Library/LaunchAgents/` needs to be created, the installer requests
+mode `0750` subject to the process umask. An existing directory retains its
+configured permissions. The plist is written with mode `0644`.
 
 Every render goes through the `deploy` package's lint (ADR-0005), so an
 artifact that skipped its dry-run is never emitted. On `--apply` success
