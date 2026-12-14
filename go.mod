@@ -1,11 +1,11 @@
 module github.com/mrz1836/lucid
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/glebarez/sqlite v1.11.0
 	github.com/mrz1836/go-flywheel v0.42.0
-	github.com/mrz1836/go-foundation v0.15.0
+	github.com/mrz1836/go-foundation v0.16.0
 	github.com/mrz1836/go-selfupdate v0.1.7
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
@@ -36,7 +36,7 @@ require (
 	github.com/robfig/cron/v3 v3.0.1 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
