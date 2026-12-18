@@ -10,7 +10,6 @@ import (
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // skipIfRoot guards the chmod-based failure injection: root ignores the
@@ -55,7 +54,7 @@ func TestBoot_JobDBDirError(t *testing.T) {
 		Clock:    models.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{},
 		Registry: flywheel.NewRegistry(),
-		Reconcile: func(context.Context, *gorm.DB) error {
+		Reconcile: func(context.Context, flywheel.Executor) error {
 			reconciled = true
 			return nil
 		},

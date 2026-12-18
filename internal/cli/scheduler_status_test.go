@@ -8,14 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/schedstatus"
 	"github.com/mrz1836/lucid/internal/storage"
 )
@@ -135,8 +133,7 @@ func seedScheduler(t *testing.T, companionEnabled bool, promptBody string) (home
 func seedStatusJobDB(t *testing.T, path string, specs ...flywheel.PeriodicSpec) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, path)
 	require.NoError(t, flywheel.Migrate(db))
 	for _, s := range specs {
 		require.NoError(t, flywheel.UpsertPeriodic(context.Background(), db, s))
@@ -144,8 +141,6 @@ func seedStatusJobDB(t *testing.T, path string, specs ...flywheel.PeriodicSpec) 
 			require.NoError(t, flywheel.SetPeriodicActive(context.Background(), db, s.Slug, false))
 		}
 	}
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
 	require.NoError(t, sqlDB.Close())
 }
 

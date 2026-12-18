@@ -8,13 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // fixedNow is an arbitrary anchor for the boot tests' injected clock. Boot never
@@ -42,7 +39,7 @@ func (f *fakeScaffold) ScaffoldEngine() error {
 func TestBoot_ScaffoldsReconcilesAndDrains(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	store := &fakeScaffold{}
-	var reconciledDB *gorm.DB
+	var reconciledDB flywheel.Executor
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // a stop that lands as the node would start draining
@@ -56,7 +53,7 @@ func TestBoot_ScaffoldsReconcilesAndDrains(t *testing.T) {
 			Clock:    models.NewFixedClock(fixedNow()),
 			Store:    store,
 			Registry: flywheel.NewRegistry(),
-			Reconcile: func(_ context.Context, db *gorm.DB) error {
+			Reconcile: func(_ context.Context, db flywheel.Executor) error {
 				reconciledDB = db
 				return nil
 			},
@@ -97,7 +94,7 @@ func TestBoot_OpensJobDBInWALMode(t *testing.T) {
 			Clock:     models.NewFixedClock(fixedNow()),
 			Store:     &fakeScaffold{},
 			Registry:  flywheel.NewRegistry(),
-			Reconcile: func(context.Context, *gorm.DB) error { return nil },
+			Reconcile: func(context.Context, flywheel.Executor) error { return nil },
 		})
 	}()
 
@@ -112,13 +109,45 @@ func TestBoot_OpensJobDBInWALMode(t *testing.T) {
 	// the effective mode. WAL is persisted in the database header, so a bare
 	// reopen reports "wal" only if Boot's own DSN set it — this makes the test
 	// fail if Boot is reverted to the bare, pragma-less path (the original bug).
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err, "reopen the booted job DB")
+	db, _ := openTestStore(t, dbPath)
 	var journalMode string
-	require.NoError(t, db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error,
+	require.NoError(t, db.QueryRow(context.Background(), "PRAGMA journal_mode").Scan(&journalMode),
 		"read PRAGMA journal_mode from the booted job DB")
 	assert.Equal(t, "wal", strings.ToLower(journalMode),
 		"Boot opens the job DB in WAL mode so the flywheel startup check passes")
+}
+
+// TestOpenJobDB_AppliesTheHardenedPragmas pins what jobDBDSN means to the
+// driver: on the connection the open makes, the store journals in WAL, waits
+// five seconds on a lock, syncs at NORMAL, and enforces foreign keys — the
+// settings the node's startup connection check and the serialized claim rely on.
+func TestOpenJobDB_AppliesTheHardenedPragmas(t *testing.T) {
+	sqlDB, err := OpenJobDB(jobDBDSN(filepath.Join(t.TempDir(), "job.db")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	pragma := func(name string) string {
+		var value string
+		require.NoError(t, sqlDB.QueryRowContext(context.Background(), "PRAGMA "+name).Scan(&value), name)
+		return strings.ToLower(value)
+	}
+	assert.Equal(t, "wal", pragma("journal_mode"))
+	assert.Equal(t, "5000", pragma("busy_timeout"))
+	assert.Equal(t, "1", pragma("synchronous"), "synchronous is NORMAL")
+	assert.Equal(t, "1", pragma("foreign_keys"))
+}
+
+// TestOpenJobDB_FailsAtOpen proves the open connects before it returns: a store
+// that cannot be opened (here, a read-only open of a file that does not exist)
+// fails at the open, not at its first statement, which is what lets Boot and
+// ReconcileStore name the store in their "open job db" error.
+func TestOpenJobDB_FailsAtOpen(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent.db")
+
+	db, err := OpenJobDB("file:" + missing + "?mode=ro")
+	require.Error(t, err)
+	assert.Nil(t, db)
+	assert.NoFileExists(t, missing, "a failed read-only open creates nothing")
 }
 
 // TestBoot_ReconcileErrorAborts proves a Reconcile failure aborts the boot with
@@ -133,7 +162,7 @@ func TestBoot_ReconcileErrorAborts(t *testing.T) {
 		Clock:    models.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{},
 		Registry: flywheel.NewRegistry(),
-		Reconcile: func(context.Context, *gorm.DB) error {
+		Reconcile: func(context.Context, flywheel.Executor) error {
 			return sentinel
 		},
 	})
@@ -151,7 +180,7 @@ func TestBoot_ScaffoldErrorAborts(t *testing.T) {
 		Clock:    models.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{err: errors.New("no disk")},
 		Registry: flywheel.NewRegistry(),
-		Reconcile: func(context.Context, *gorm.DB) error {
+		Reconcile: func(context.Context, flywheel.Executor) error {
 			reconciled = true
 			return nil
 		},

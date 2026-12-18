@@ -1,15 +1,13 @@
 package flynode
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // preDriftDDL is the pair of index definitions an older go-flywheel installed,
@@ -33,20 +31,17 @@ func preDriftDDL() []string {
 // newDriftedStore opens a fresh disposable job store, brings it up at the
 // runtime's current schema, then rewinds the two indexes to their pre-drift
 // definitions — the exact shape a store upgraded across the flywheel bump has on
-// disk. It mirrors Boot's own open (gormlogger.Discard on a disposable machinery
-// DB) so the test exercises the same handle production does.
-func newDriftedStore(t *testing.T) *gorm.DB {
+// disk. It hands the migration the same kind of executor Boot does (go-flywheel's,
+// over the store's database/sql pool), so the test exercises what production does.
+func newDriftedStore(t *testing.T) flywheel.Executor {
 	t.Helper()
 
-	db, err := gorm.Open(
-		sqlite.Open(filepath.Join(t.TempDir(), "job.db")),
-		&gorm.Config{Logger: gormlogger.Discard},
-	)
-	require.NoError(t, err, "open the temp job store")
+	db, _ := openTestStore(t, filepath.Join(t.TempDir(), "job.db"))
 	require.NoError(t, flywheel.Migrate(db), "a fresh store migrates cleanly at the current schema")
 
 	for _, stmt := range preDriftDDL() {
-		require.NoError(t, db.Exec(stmt).Error, "seed the pre-drift index definition: %s", stmt)
+		_, err := db.Exec(context.Background(), stmt)
+		require.NoError(t, err, "seed the pre-drift index definition: %s", stmt)
 	}
 	return db
 }
@@ -54,21 +49,22 @@ func newDriftedStore(t *testing.T) *gorm.DB {
 // indexDDL reads back the stored definitions of the two indexes this test cares
 // about. SQLite normalizes what it stores — whitespace collapses and IF NOT
 // EXISTS is dropped — so callers must assert on semantics, never on exact text.
-func indexDDL(t *testing.T, db *gorm.DB) map[string]string {
+func indexDDL(t *testing.T, db flywheel.Executor) map[string]string {
 	t.Helper()
 
-	var rows []struct {
-		Name string
-		SQL  string
-	}
-	require.NoError(t, db.Raw(
+	rows, err := db.Query(context.Background(),
 		`SELECT name, sql FROM sqlite_master WHERE type='index' AND name IN ('jobs_ready','jobs_unique_active_key')`,
-	).Scan(&rows).Error)
+	)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 
-	out := make(map[string]string, len(rows))
-	for _, r := range rows {
-		out[r.Name] = r.SQL
+	out := make(map[string]string)
+	for rows.Next() {
+		var name, ddl string
+		require.NoError(t, rows.Scan(&name, &ddl))
+		out[name] = ddl
 	}
+	require.NoError(t, rows.Err())
 	return out
 }
 

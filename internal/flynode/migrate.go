@@ -2,7 +2,6 @@ package flynode
 
 import (
 	flywheel "github.com/mrz1836/go-flywheel"
-	"gorm.io/gorm"
 )
 
 // MigrateJobStore migrates a disposable Lucid job store with index
@@ -20,6 +19,6 @@ import (
 // Every production migrate path routes through here so a scheduler node added
 // later inherits reconciliation by construction; TestNoDirectFlywheelMigrate
 // fails the build if one does not.
-func MigrateJobStore(db *gorm.DB) error {
+func MigrateJobStore(db flywheel.Executor) error {
 	return flywheel.MigrateWithOptions(db, flywheel.MigrateOpts{Reconcile: true})
 }

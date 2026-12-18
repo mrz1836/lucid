@@ -10,14 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/schedstatus"
 )
 
@@ -71,13 +69,8 @@ func seedStatusFallbacks(t *testing.T, path string, seeds ...statusFallbackSeed)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	defer func() {
-		sqlDB, derr := db.DB()
-		require.NoError(t, derr)
-		require.NoError(t, sqlDB.Close())
-	}()
+	db, sqlDB := lucidtest.JobDB(t, dsn)
+	defer func() { require.NoError(t, sqlDB.Close()) }()
 	require.NoError(t, flywheel.Migrate(db))
 
 	reg := flywheel.NewRegistry()

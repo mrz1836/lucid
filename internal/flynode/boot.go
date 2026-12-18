@@ -20,20 +20,24 @@ package flynode
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/glebarez/sqlite"
+	_ "github.com/glebarez/go-sqlite" // registers the "sqlite" database/sql driver every job DB is opened with
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 const (
 	// dbDirPerm is the mode for a disposable job-DB parent directory.
 	dbDirPerm = 0o750
+
+	// sqliteDriver is the database/sql driver name github.com/glebarez/go-sqlite
+	// registers: the pure-Go SQLite driver (modernc.org/sqlite underneath, so no
+	// CGO) that go-flywheel's own CLI opens its SQLite store with.
+	sqliteDriver = "sqlite"
 
 	// backfillCap fires only the single most-recent missed bucket on a supervised
 	// restart — the bounded catch-up every Lucid daemon shares (ADR-0004) — so a
@@ -59,6 +63,28 @@ func jobDBDSN(path string) string {
 		"&_txlock=immediate"
 }
 
+// OpenJobDB opens the SQLite job DB dsn names through database/sql, on the
+// pure-Go driver, and connects once before it returns, so a store that cannot be
+// opened, or whose DSN pragmas cannot be applied, fails here rather than at its
+// first statement. Every job-DB open goes through it, each with its own DSN:
+// [Boot]'s hardened one, [ReconcileStore]'s read-write one, and the status
+// inspector's read-only one.
+//
+// The connection is made on a background context rather than a caller's, so a
+// stop signal that lands mid-startup still ends in the clean drain [StartupErr]
+// grades it as, instead of failing the open.
+func OpenJobDB(dsn string) (*sql.DB, error) {
+	db, err := sql.Open(sqliteDriver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err = db.PingContext(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
 // ScaffoldStore is the single storage capability [Boot] needs: ensure the engine
 // tree exists before the periodics reconcile against it. *storage.Adapter
 // satisfies it. Kept this narrow so flynode depends on a capability, not on the
@@ -73,13 +99,13 @@ type ScaffoldStore interface {
 // boot as a clean stop (as the Engine does); Pkg tags the boot errors with the
 // daemon name so a supervised log still says which node failed.
 type BootConfig struct {
-	Pkg       string                                // daemon name, for error wrapping ("companion", …)
-	Queue     string                                // the node's single queue
-	DBPath    string                                // resolved job-DB path (see [ResolveDBPath])
-	Clock     models.Clock                          // resolved reference clock (see [ResolveClock])
-	Store     ScaffoldStore                         // engine scaffolder
-	Registry  *flywheel.Registry                    // the caller's worker registry
-	Reconcile func(context.Context, *gorm.DB) error // declare/repair the periodics
+	Pkg       string                                         // daemon name, for error wrapping ("companion", …)
+	Queue     string                                         // the node's single queue
+	DBPath    string                                         // resolved job-DB path (see [ResolveDBPath])
+	Clock     models.Clock                                   // resolved reference clock (see [ResolveClock])
+	Store     ScaffoldStore                                  // engine scaffolder
+	Registry  *flywheel.Registry                             // the caller's worker registry
+	Reconcile func(context.Context, flywheel.Executor) error // declare/repair the periodics
 }
 
 // Boot runs the shared daemon boot spine: put the clock on ctx, create the job
@@ -97,23 +123,20 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 		return fmt.Errorf("%s: create job db dir: %w", cfg.Pkg, err)
 	}
 
-	// The disposable job DB is machinery, not truth: gorm's per-statement SQL
-	// logging (including the expected record-not-found on a first-boot upsert) is
-	// noise the daemon's flywheel slog does not need. Silence it. The DSN is
-	// hardened (WAL + busy_timeout + immediate txlock) so the flywheel startup
-	// connection check passes instead of failing on journal_mode=delete.
-	db, err := gorm.Open(sqlite.Open(jobDBDSN(cfg.DBPath)), &gorm.Config{Logger: gormlogger.Discard})
+	// The DSN is hardened (WAL + busy_timeout + immediate txlock) so the flywheel
+	// startup connection check passes instead of failing on journal_mode=delete.
+	sqlDB, err := OpenJobDB(jobDBDSN(cfg.DBPath))
 	if err != nil {
 		return fmt.Errorf("%s: open job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
 	// SQLite is single-writer: pin one connection so the serialized flywheel
 	// claim never races a second writer, matching go-flywheel's own embedder
 	// contract (cmd/flywheel/db.go) and the enforced runner Concurrency 1.
-	sqlDB, err := db.DB()
-	if err != nil {
-		return fmt.Errorf("%s: job db handle: %w", cfg.Pkg, err)
-	}
 	sqlDB.SetMaxOpenConns(1)
+	// One executor over the pool serves everything that touches the store: the
+	// migration, the periodics, and both halves of the node. It wraps the pool,
+	// not a transaction, so the runner and the scheduler can begin their own.
+	db := flywheel.WrapSQL(sqlDB)
 	if err = MigrateJobStore(db); err != nil {
 		return fmt.Errorf("%s: migrate job db: %w", cfg.Pkg, err)
 	}

@@ -22,7 +22,6 @@ import (
 
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/engine"
@@ -223,7 +222,7 @@ func Run(ctx context.Context, opts Options) error {
 		Clock:    clock,
 		Store:    opts.Store,
 		Registry: reg,
-		Reconcile: func(ctx context.Context, db *gorm.DB) error {
+		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
 			if err := upsertPeriodics(ctx, db, opts.Store, opts.SuppressUserChannel); err != nil {
 				return startupErr(ctx, err)
 			}
@@ -278,7 +277,7 @@ func buildRegistry(sc *scheduler.Scheduler, clock models.Clock, store *storage.A
 // delivers; when it does not, the bell fires as it always has and the backstop
 // stands down. Reconciling both flags on every boot is what makes the toggle
 // survive a restart in either direction.
-func upsertPeriodics(ctx context.Context, db *gorm.DB, store *storage.Adapter, suppressBell bool) error {
+func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.Adapter, suppressBell bool) error {
 	chain, err := store.ReadChainConfig()
 	if err != nil {
 		return fmt.Errorf("schedrun: read chain config: %w", err)

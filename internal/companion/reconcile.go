@@ -3,7 +3,7 @@ package companion
 import (
 	"context"
 
-	"gorm.io/gorm"
+	flywheel "github.com/mrz1836/go-flywheel"
 
 	"github.com/mrz1836/lucid/internal/flynode"
 )
@@ -44,7 +44,7 @@ type ReconcileOptions struct {
 //
 // The pass itself is [flynode.Reconcile], shared with the Engine's own job
 // store; only the intended-active guard below is the companion's.
-func Reconcile(ctx context.Context, db *gorm.DB, opts ReconcileOptions) (flynode.ReconcileReport, error) {
+func Reconcile(ctx context.Context, db flywheel.Executor, opts ReconcileOptions) (flynode.ReconcileReport, error) {
 	return flynode.Reconcile(ctx, db, sharedOptions(opts))
 }
 

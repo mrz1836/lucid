@@ -7,15 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/engine"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/storage"
 )
 
@@ -323,7 +321,7 @@ func TestReconcile_UnknownSlugIsANoOp(t *testing.T) {
 func TestReconcile_SurfacesJobStoreError(t *testing.T) {
 	now := at(2026, 7, 5, 13, 0)
 	r := newRig(t, models.NewFixedClock(now))
-	closeGorm(r.db)
+	_ = r.sqlDB.Close()
 
 	_, err := Reconcile(ctxAt(now), r.db, ReconcileOptions{})
 	require.Error(t, err)
@@ -332,11 +330,9 @@ func TestReconcile_SurfacesJobStoreError(t *testing.T) {
 
 // openReadOnlyStore opens an existing job store read-only, so a write attempted
 // against it fails — the stand-in for a store the process cannot repair.
-func openReadOnlyStore(t *testing.T, path string) *gorm.DB {
+func openReadOnlyStore(t *testing.T, path string) flywheel.Executor {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+path+"?mode=ro"), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	t.Cleanup(func() { closeGorm(db) })
+	db, _ := lucidtest.JobDB(t, "file:"+path+"?mode=ro")
 	return db
 }
 
@@ -345,14 +341,13 @@ func openReadOnlyStore(t *testing.T, path string) *gorm.DB {
 func seedParkedStoreOnDisk(t *testing.T, seedClock time.Time) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "flywheel.db")
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, path)
 	require.NoError(t, flywheel.Migrate(db))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedClock), db, flywheel.PeriodicSpec{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
 	require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedClock), db, slugTripwire, false))
-	closeGorm(db)
+	_ = sqlDB.Close()
 	return path
 }
 
@@ -388,14 +383,13 @@ func TestReconcile_SurfacesAFailedCursorReset(t *testing.T) {
 func TestReconcileStore_ReArmsThroughAPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flywheel.db")
 	seedAt := at(2026, 7, 5, 12, 0)
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, path)
 	require.NoError(t, flywheel.Migrate(db))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedAt), db, flywheel.PeriodicSpec{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
 	require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedAt), db, slugTripwire, false))
-	closeGorm(db)
+	_ = sqlDB.Close()
 
 	now := at(2026, 7, 6, 7, 0)
 	report, err := ReconcileStore(ctxAt(now), path, ReconcileOptions{})
@@ -403,9 +397,7 @@ func TestReconcileStore_ReArmsThroughAPath(t *testing.T) {
 	require.Len(t, report.Reconciled, 1)
 	assert.Equal(t, slugTripwire, report.Reconciled[0].Slug)
 
-	reopened, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	defer closeGorm(reopened)
+	reopened, _ := lucidtest.JobDB(t, path)
 	views, err := flywheel.ListPeriodics(ctxAt(now), reopened)
 	require.NoError(t, err)
 	tripwire, ok := findPeriodic(views, slugTripwire)
@@ -453,8 +445,7 @@ func TestRun_StartupSelfHealArmsTheIntendedSends(t *testing.T) {
 	// reconcile preserves each cursor rather than re-declaring the schedule.
 	dbPath := filepath.Join(t.TempDir(), "flywheel.db")
 	seedClock := at(2026, 7, 5, 12, 0)
-	seed, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	seed, seedSQL := lucidtest.JobDB(t, dbPath)
 	require.NoError(t, flywheel.Migrate(seed))
 	for _, spec := range []flywheel.PeriodicSpec{
 		{Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true},
@@ -464,7 +455,7 @@ func TestRun_StartupSelfHealArmsTheIntendedSends(t *testing.T) {
 		require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedClock), seed, spec))
 		require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedClock), seed, spec.Slug, false))
 	}
-	closeGorm(seed)
+	_ = seedSQL.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -474,11 +465,11 @@ func TestRun_StartupSelfHealArmsTheIntendedSends(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		if lerr != nil || len(views) != 3 {
 			return false

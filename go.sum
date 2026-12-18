@@ -49,8 +49,8 @@ github.com/mattn/go-sqlite3 v1.14.47 h1:jOBI62gS7nKeZv+as1oGEy0+1qISgXwH/QBlR6Kb
 github.com/mattn/go-sqlite3 v1.14.47/go.mod h1:6JTjA44L93a0QCyJef5YvlPoKXntQPjzWv5gtm9sB6w=
 github.com/microsoft/go-mssqldb v1.7.2 h1:CHkFJiObW7ItKTJfHo1QX7QBBD1iV+mn1eOyRP3b/PA=
 github.com/microsoft/go-mssqldb v1.7.2/go.mod h1:kOvZKUdrhhFQmxLZqbwUV0rHkNkZpthMITIb2Ko1IoA=
-github.com/mrz1836/go-flywheel v0.44.0 h1:VUz4Cn6V6c9qmUVNHWXzlWnDYovU3IElGfW8BQskzmY=
-github.com/mrz1836/go-flywheel v0.44.0/go.mod h1:vE474NnnxtdGr6mqhvLarmvvgZX+9y8i5W40fx1cFIs=
+github.com/mrz1836/go-flywheel v0.46.0 h1:O5G7Eofi/Bz4/9RIR9/kpbKx+WrAxI76k0XHjv/QVMM=
+github.com/mrz1836/go-flywheel v0.46.0/go.mod h1:nl7JYZFa1j2eedO91KlSZDSakxONxPSdvJq9o7TRSAs=
 github.com/mrz1836/go-foundation v0.16.0 h1:Go2MQQ5u7ZgBVTIUBg+XZ2y5BFHNFZcZlVQDchfomWc=
 github.com/mrz1836/go-foundation v0.16.0/go.mod h1:qNxzUsDO1yHrx9y+5vysJ1j90F+McWf7c8HvnUqzG18=
 github.com/mrz1836/go-sanitize v1.6.2 h1:kYGZzEhEKtwXOpfItA27S3VF2ZZqrE4LhKVB8/eO8VA=

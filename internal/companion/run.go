@@ -9,7 +9,6 @@ import (
 
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/composekit"
@@ -538,7 +537,7 @@ func Run(ctx context.Context, o Options) error {
 		Clock:    clock,
 		Store:    o.Store,
 		Registry: reg,
-		Reconcile: func(ctx context.Context, db *gorm.DB) error {
+		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
 			if err := upsertPeriodics(ctx, db, o.Store); err != nil {
 				return flynode.StartupErr(ctx, err)
 			}
@@ -579,7 +578,7 @@ func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
 // pair: nothing here toggles by configuration, because the companion node only
 // runs at all when the companion is enabled — so all three of its periodics are
 // intended active whenever this code is reachable.
-func upsertPeriodics(ctx context.Context, db *gorm.DB, store *storage.Adapter) error {
+func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.Adapter) error {
 	chain, err := store.ReadChainConfig()
 	if err != nil {
 		return fmt.Errorf("companion: read chain config: %w", err)

@@ -149,11 +149,10 @@ func TestRunRejectsUnresolvableDBPath(t *testing.T) {
 func TestUpsertPeriodicRejectsClosedDB(t *testing.T) {
 	t.Parallel()
 
-	db := newJobDB(t)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "workout.db"))
+	require.NoError(t, flywheel.Migrate(db))
 	require.NoError(t, sqlDB.Close())
 
-	err = upsertPeriodic(ctxAt(at(2026, 7, 19, 12, 0)), db, "12:00")
+	err := upsertPeriodic(ctxAt(at(2026, 7, 19, 12, 0)), db, "12:00")
 	require.Error(t, err, "a valid slot on a closed DB fails the upsert loudly")
 }

@@ -3,21 +3,19 @@ module github.com/mrz1836/lucid
 go 1.26.0
 
 require (
-	github.com/glebarez/sqlite v1.11.0
-	github.com/mrz1836/go-flywheel v0.44.0
+	github.com/glebarez/go-sqlite v1.23.0
+	github.com/mrz1836/go-flywheel v0.46.0
 	github.com/mrz1836/go-foundation v0.16.0
 	github.com/mrz1836/go-selfupdate v0.1.8
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
 	gopkg.in/yaml.v3 v3.0.1
-	gorm.io/gorm v1.31.2
 )
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/glebarez/go-sqlite v1.23.0 // indirect
 	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
@@ -41,6 +39,7 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gorm.io/datatypes v1.2.7 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
+	gorm.io/gorm v1.31.2 // indirect
 	modernc.org/libc v1.83.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.1 // indirect

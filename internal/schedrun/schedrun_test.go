@@ -2,6 +2,7 @@ package schedrun
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -18,15 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/engine"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/notify"
 	"github.com/mrz1836/lucid/internal/scheduler"
 	"github.com/mrz1836/lucid/internal/storage"
@@ -84,9 +83,11 @@ func (d rewriteDoer) Do(req *http.Request) (*http.Response, error) {
 
 // rig is a fully wired schedrun runtime over an isolated Ledger and a
 // throwaway job DB: the scheduler (BackfillCap 1) and a deterministic runner
-// share one registry, and the fake notifier captures the sends.
+// share one registry, and the fake notifier captures the sends. sqlDB is the
+// job DB's pool, for the cases that close the store under the runtime.
 type rig struct {
-	db     *gorm.DB
+	db     flywheel.Executor
+	sqlDB  *sql.DB
 	store  *storage.Adapter
 	notif  *fakeNotifier
 	sched  *flywheel.Scheduler
@@ -110,8 +111,7 @@ func newRigWith(t *testing.T, workerClock models.Clock, notif scheduler.Notifier
 	require.NoError(t, err)
 	require.NoError(t, store.ScaffoldEngine())
 
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "flywheel.db")), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "flywheel.db"))
 	require.NoError(t, flywheel.Migrate(db))
 
 	fake, _ := notif.(*fakeNotifier)
@@ -129,7 +129,7 @@ func newRigWith(t *testing.T, workerClock models.Clock, notif scheduler.Notifier
 	})
 	require.NoError(t, err)
 
-	return &rig{db: db, store: store, notif: fake, sched: sched, runner: runner}
+	return &rig{db: db, sqlDB: sqlDB, store: store, notif: fake, sched: sched, runner: runner}
 }
 
 // at builds a UTC instant.
@@ -691,11 +691,11 @@ func TestRun_SuppressUserChannelDeactivatesBell(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		if lerr != nil || len(views) != 3 {
 			return false
@@ -831,11 +831,11 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		return lerr == nil && len(views) == 3
 	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the bell, backstop, and tripwire periodics")
@@ -846,13 +846,6 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 		require.NoError(t, rerr, "a canceled node drains cleanly")
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancellation")
-	}
-}
-
-// closeGorm closes a gorm handle's underlying pool so the poll loop leaks no FDs.
-func closeGorm(db *gorm.DB) {
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
 	}
 }
 
@@ -918,7 +911,7 @@ func TestUpsertPeriodics_RejectsMalformedClockMark(t *testing.T) {
 // silently empty schedule is the failure this whole change exists to prevent.
 func TestUpsertPeriodics_SurfacesJobStoreError(t *testing.T) {
 	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
-	closeGorm(r.db)
+	_ = r.sqlDB.Close()
 
 	err := upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store, false)
 	require.Error(t, err)
