@@ -16,18 +16,18 @@ import (
 // boot spine as well as the message daemons', so it must stay reachable from the
 // agent-free write path — send/verify/compose reach it only as injected
 // closures, never as a named provider/agent type. It parses every non-test .go
-// file here and asserts none imports a provider, an agent package, or a vendor
-// LLM SDK.
+// file here and asserts none imports a provider, an agent package, a vendor LLM
+// SDK, or any package whose path contains "model".
 //
-// Like internal/schedrun's guard (and unlike internal/scheduler's) it does NOT
-// forbid the bare substring "model": flynode hosts the go-flywheel wiring, and
-// flywheel legitimately imports go-foundation/models. Forbidding "model" here
-// would false-fail on that dependency.
+// Like internal/schedrun's and internal/scheduler's guards it forbids the bare
+// substring "model" as a catch-all for a model package the named entries do not
+// list. flynode takes its clock from go-foundation/clock, so no legitimate
+// import here contains the substring.
 func TestFlynodeImportsNoModel(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 
-	forbidden := []string{"internal/provider", "internal/agents", "openai", "anthropic", "/llm"}
+	forbidden := []string{"internal/provider", "internal/agents", "openai", "anthropic", "/llm", "model"}
 	fset := token.NewFileSet()
 	var scanned int
 	for _, e := range entries {

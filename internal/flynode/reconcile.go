@@ -9,7 +9,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 )
 
 // StaleCursorGrace is how far behind an *active* periodic's next run may fall
@@ -52,7 +52,7 @@ type IntendedActive func(slug string) (want, known bool)
 // ReconcileOptions configures one reconcile pass.
 //
 // The reference instant and the clock every write stamps come from the context
-// ([models.WithClock]), the same way the daemon threads one clock through the
+// ([clock.WithClock]), the same way the daemon threads one clock through the
 // whole runtime — so a test's fixed clock moves the pass with it.
 type ReconcileOptions struct {
 	// Pkg tags every error with the daemon name, exactly as [BootConfig.Pkg]
@@ -135,7 +135,7 @@ type ReconcileReport struct {
 // name: that field is the caller's boot hook, and this is the shared pass such a
 // hook typically calls after it seeds its periodics.
 func Reconcile(ctx context.Context, db flywheel.Executor, opts ReconcileOptions) (ReconcileReport, error) {
-	now := models.ClockFrom(ctx).Now(ctx)
+	now := clock.ClockFrom(ctx).Now(ctx)
 	views, err := flywheel.ListPeriodics(ctx, db)
 	if err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: list periodics: %w", opts.pkg(), err)

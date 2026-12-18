@@ -25,7 +25,7 @@ var errJobStoreMissing = flynode.ErrJobStoreMissing
 // ReconcileOptions configures one reconcile pass over the Engine's job store.
 //
 // The reference instant and the clock every write stamps come from the context
-// ([models.WithClock]), the same way the daemon threads one clock through the
+// ([clock.WithClock]), the same way the daemon threads one clock through the
 // whole runtime — so a test's fixed clock moves the pass with it.
 type ReconcileOptions struct {
 	// CompanionEnabled is the evening window's ownership switch, and the only

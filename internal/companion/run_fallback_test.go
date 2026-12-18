@@ -13,7 +13,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -113,7 +113,7 @@ func TestMorningWorker_CLIOutageFallbackLogsMarksAndPings(t *testing.T) {
 	now := at(2026, 7, 6, 6, 0)
 	var buf bytes.Buffer
 
-	res, err := morningWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := morningWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err, "a fallback send is a delivered send, not a job failure")
 
 	require.Len(t, del.Sends, 1, "the fallback still goes out")
@@ -162,7 +162,7 @@ func TestNightWorker_UnusableReplyFallbackLogsMarksAndPings(t *testing.T) {
 	now := at(2026, 7, 6, 19, 0)
 	var buf bytes.Buffer
 
-	res, err := nightWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := nightWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	chain, cerr := store.ReadChainConfig()
@@ -204,9 +204,9 @@ func TestWorker_ModelSendCarriesNoMarker(t *testing.T) {
 			r := newComposeRunner(t, newStore(t), p, del)
 			var buf bytes.Buffer
 
-			var w flywheel.Worker[companionArgs] = morningWorker{r: r, clock: models.NewFixedClock(tc.now)}
+			var w flywheel.Worker[companionArgs] = morningWorker{r: r, clock: clock.NewFixedClock(tc.now)}
 			if tc.mode == ModeNight {
-				w = nightWorker{r: r, clock: models.NewFixedClock(tc.now)}
+				w = nightWorker{r: r, clock: clock.NewFixedClock(tc.now)}
 			}
 			res, err := w.Work(ctxAt(tc.now), jobLoggingTo(&buf))
 			require.NoError(t, err)
@@ -227,12 +227,12 @@ func TestWorker_IdempotentSkipCarriesNoMarker(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{}
 	r := newComposeRunner(t, store, outageFake(), del)
 	now := at(2026, 7, 6, 6, 0)
-	_, err := morningWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&bytes.Buffer{}))
+	_, err := morningWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&bytes.Buffer{}))
 	require.NoError(t, err)
 
 	retry := now.Add(2 * time.Minute)
 	var buf bytes.Buffer
-	res, err := morningWorker{r: r, clock: models.NewFixedClock(retry)}.Work(ctxAt(retry), jobLoggingTo(&buf))
+	res, err := morningWorker{r: r, clock: clock.NewFixedClock(retry)}.Work(ctxAt(retry), jobLoggingTo(&buf))
 	require.NoError(t, err)
 	assert.Nil(t, res.Output, "an idempotent skip carries no marker")
 	assert.NotContains(t, buf.String(), "compose fell back")
@@ -250,7 +250,7 @@ func TestWorker_FallbackPingDedupSurvivesFreshRunner(t *testing.T) {
 
 	del1 := &lucidtest.FakeDeliverer{}
 	r1 := newComposeRunner(t, store, outageFake(), del1)
-	_, err := morningWorker{r: r1, clock: models.NewFixedClock(day)}.Work(ctxAt(day), jobLoggingTo(&bytes.Buffer{}))
+	_, err := morningWorker{r: r1, clock: clock.NewFixedClock(day)}.Work(ctxAt(day), jobLoggingTo(&bytes.Buffer{}))
 	require.NoError(t, err)
 	require.Len(t, del1.Alerts, 1, "the first fallback of the day pings")
 
@@ -260,7 +260,7 @@ func TestWorker_FallbackPingDedupSurvivesFreshRunner(t *testing.T) {
 	r2 := newComposeRunner(t, store2, outageFake(), del2)
 	night := at(2026, 7, 6, 19, 0)
 	var buf bytes.Buffer
-	res, err := nightWorker{r: r2, clock: models.NewFixedClock(night)}.Work(ctxAt(night), jobLoggingTo(&buf))
+	res, err := nightWorker{r: r2, clock: clock.NewFixedClock(night)}.Work(ctxAt(night), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	require.Len(t, del2.Sends, 1, "the night fallback still goes out")
@@ -272,7 +272,7 @@ func TestWorker_FallbackPingDedupSurvivesFreshRunner(t *testing.T) {
 	del3 := &lucidtest.FakeDeliverer{}
 	r3 := newComposeRunner(t, storage.New(home), outageFake(), del3)
 	next := night.AddDate(0, 0, 1)
-	_, err = nightWorker{r: r3, clock: models.NewFixedClock(next)}.Work(ctxAt(next), jobLoggingTo(&bytes.Buffer{}))
+	_, err = nightWorker{r: r3, clock: clock.NewFixedClock(next)}.Work(ctxAt(next), jobLoggingTo(&bytes.Buffer{}))
 	require.NoError(t, err)
 	require.Len(t, del3.Alerts, 1, "the next local day pings again")
 	assert.Contains(t, del3.Alerts[0].Text, "night companion")
@@ -287,7 +287,7 @@ func TestBackstopWorker_FallbackIsReported(t *testing.T) {
 	now := at(2026, 7, 6, 7, 0) // the primary morning send never went out
 	var buf bytes.Buffer
 
-	res, err := morningBackstopWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := morningBackstopWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	require.Len(t, del.Sends, 1)
@@ -314,7 +314,7 @@ func TestWorker_FallbackWithoutJobLoggerUsesDefault(t *testing.T) {
 	r := newComposeRunner(t, newStore(t), outageFake(), del)
 	now := at(2026, 7, 6, 6, 0)
 
-	res, err := morningWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), nil)
+	res, err := morningWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), nil)
 	require.NoError(t, err)
 	assert.Equal(t, composekit.FallbackProviderOutage, fallbackMarker(t, res).Reason)
 	assert.Equal(t, "companion-morning", logLine(t, &buf, "compose fell back")["daemon"])

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -109,7 +109,7 @@ func TestParked(t *testing.T) {
 // again.
 func TestReconcile_ReArmsParkedTripwireAndFiresTheMissedSend(t *testing.T) {
 	workerNow := at(2026, 7, 6, 9, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-04")) // 07-05 left absent -> a real miss
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0))     // next fire 07-06 09:00
 	park(t, r, slugTripwire, at(2026, 7, 5, 12, 30))
@@ -143,7 +143,7 @@ func TestReconcile_ReArmsParkedTripwireAndFiresTheMissedSend(t *testing.T) {
 // an empty result over a non-zero scan is the healthy answer.
 func TestReconcile_HealthyStoreChangesNothing(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
-	r := newRig(t, models.NewFixedClock(seedAt))
+	r := newRig(t, clock.NewFixedClock(seedAt))
 	seedEngine(t, r, seedAt, false)
 
 	report, err := Reconcile(ctxAt(seedAt), r.db, ReconcileOptions{})
@@ -163,7 +163,7 @@ func TestReconcile_HealthyStoreChangesNothing(t *testing.T) {
 func TestReconcile_IsIdempotent(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	seedEngine(t, r, seedAt, false)
 	park(t, r, slugTripwire, seedAt)
 
@@ -187,7 +187,7 @@ func TestReconcile_IsIdempotent(t *testing.T) {
 // delete-and-redeclare.
 func TestReconcile_NoFireSkipsTheMissedOccurrence(t *testing.T) {
 	now := at(2026, 7, 6, 9, 5)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0)) // next fire 07-06 09:00
 	park(t, r, slugTripwire, at(2026, 7, 5, 12, 30))
 
@@ -218,7 +218,7 @@ func TestReconcile_NoFireSkipsTheMissedOccurrence(t *testing.T) {
 // schedule instead of being left a day behind.
 func TestReconcile_StuckCursorOnAnActivePeriodic(t *testing.T) {
 	now := at(2026, 7, 8, 12, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0)) // next fire 07-06 09:00, three days stale
 
 	report, err := Reconcile(ctxAt(now), r.db, ReconcileOptions{NoFire: true})
@@ -237,7 +237,7 @@ func TestReconcile_StuckCursorOnAnActivePeriodic(t *testing.T) {
 func TestReconcile_LeavesTheCompanionSuppressedBellAlone(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	seedEngine(t, r, seedAt, true)
 
 	report, err := Reconcile(ctxAt(now), r.db, ReconcileOptions{CompanionEnabled: true})
@@ -256,7 +256,7 @@ func TestReconcile_LeavesTheCompanionSuppressedBellAlone(t *testing.T) {
 func TestReconcile_ReArmsTheParkedBackstop(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	seedEngine(t, r, seedAt, true)
 	park(t, r, slugBellFallback, seedAt)
 
@@ -275,7 +275,7 @@ func TestReconcile_ReArmsTheParkedBackstop(t *testing.T) {
 func TestReconcile_SlugNarrowsToOnePeriodic(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	seedEngine(t, r, seedAt, false)
 	park(t, r, slugTripwire, seedAt)
 	park(t, r, slugBell, seedAt)
@@ -296,7 +296,7 @@ func TestReconcile_SlugNarrowsToOnePeriodic(t *testing.T) {
 // naming one explicitly is a quiet no-op rather than a guess.
 func TestReconcile_UnknownSlugIsANoOp(t *testing.T) {
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: "some-other-tool", Kind: "some_other_kind", Cron: "0 3 * * *", Queue: queueName, Active: true,
 	}))
@@ -320,7 +320,7 @@ func TestReconcile_UnknownSlugIsANoOp(t *testing.T) {
 // worse than no lever at all.
 func TestReconcile_SurfacesJobStoreError(t *testing.T) {
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 	_ = r.sqlDB.Close()
 
 	_, err := Reconcile(ctxAt(now), r.db, ReconcileOptions{})
@@ -518,7 +518,7 @@ func TestRun_StopDuringStartupIsACleanDrain(t *testing.T) {
 func TestRun_StartupSequenceReconcilesAfterSeeding(t *testing.T) {
 	seedAt := at(2026, 7, 5, 12, 0)
 	now := at(2026, 7, 5, 13, 0)
-	r := newRig(t, models.NewFixedClock(now))
+	r := newRig(t, clock.NewFixedClock(now))
 
 	seedEngine(t, r, seedAt, true)
 	// Drift the seed cannot have caused, but a boot must still not leave behind.

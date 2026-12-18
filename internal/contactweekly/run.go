@@ -8,7 +8,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/config"
@@ -279,7 +279,7 @@ type Options struct {
 	Due      DueReader
 	Notifier Deliverer
 	DBPath   string
-	Clock    models.Clock
+	Clock    clock.Clock
 }
 
 // SkipMarker is the job-run output of a week with nothing to post, so the job
@@ -298,7 +298,7 @@ type weeklyArgs struct{}
 // weeklyWorker fires the Monday post.
 type weeklyWorker struct {
 	r     *Runner
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindWeekly.
@@ -339,7 +339,7 @@ func Run(ctx context.Context, o Options) error {
 		return errNoDue
 	}
 
-	clock := flynode.ResolveClock(ctx, o.Clock)
+	clk := flynode.ResolveClock(ctx, o.Clock)
 
 	dbPath, err := DefaultDBPath(o.DBPath)
 	if err != nil {
@@ -347,13 +347,13 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	runner := NewRunner(o)
-	reg := buildRegistry(runner, clock)
+	reg := buildRegistry(runner, clk)
 
 	return flynode.Boot(ctx, flynode.BootConfig{
 		Pkg:      "contactweekly",
 		Queue:    queueName,
 		DBPath:   dbPath,
-		Clock:    clock,
+		Clock:    clk,
 		Store:    o.Store,
 		Registry: reg,
 		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
@@ -363,9 +363,9 @@ func Run(ctx context.Context, o Options) error {
 }
 
 // buildRegistry registers the single weekly worker over one runner.
-func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
+func buildRegistry(r *Runner, clk clock.Clock) *flywheel.Registry {
 	reg := flywheel.NewRegistry()
-	flywheel.Register(reg, weeklyWorker{r: r, clock: clock})
+	flywheel.Register(reg, weeklyWorker{r: r, clock: clk})
 	return reg
 }
 

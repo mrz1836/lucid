@@ -10,7 +10,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -69,7 +69,7 @@ func at(y int, mo time.Month, d, hh, mm int) time.Time {
 
 // ctxAt returns a context carrying a fixed clock at t.
 func ctxAt(t time.Time) context.Context {
-	return models.WithClock(context.Background(), models.NewFixedClock(t))
+	return clock.WithClock(context.Background(), clock.NewFixedClock(t))
 }
 
 // newJobDB opens and migrates a throwaway workout job DB.
@@ -363,14 +363,14 @@ type rig struct {
 	runner *flywheel.Runner
 }
 
-func newRig(t *testing.T, clock models.Clock) *rig {
+func newRig(t *testing.T, clk clock.Clock) *rig {
 	t.Helper()
 	store := newStore(t)
 	db := newJobDB(t)
 	del := &lucidtest.FakeDeliverer{}
 	comp := &fakeComposer{res: Result{Text: "COMPOSED"}}
 	r := &Runner{compose: comp, deliver: del, store: store, slot: "12:00"}
-	reg := buildRegistry(r, clock)
+	reg := buildRegistry(r, clk)
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
@@ -390,7 +390,7 @@ func newRig(t *testing.T, clock models.Clock) *rig {
 // worker, which composes and delivers to the user channel.
 func TestRun_DailyPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 20, 12, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 19, 12, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: slugDaily, Kind: kindDaily, Cron: "0 12 * * *", Queue: queueName, Active: true,
 	}))

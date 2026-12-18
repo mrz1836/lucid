@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -98,7 +98,7 @@ func TestFire_ReceiptWriteError_Errors(t *testing.T) {
 func TestWork_FireErrorPropagates(t *testing.T) {
 	r, _ := newRunner(t, &runFakeComposer{report: sampleReport()}, &lucidtest.FakeDeliverer{})
 	r.mode = "bogus"
-	w := weeklyWorker{r: r, clock: models.NewFixedClock(reportNow())}
+	w := weeklyWorker{r: r, clock: clock.NewFixedClock(reportNow())}
 
 	_, err := w.Work(context.Background(), nil)
 	require.Error(t, err, "the worker surfaces the fire error to the runner")

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -107,7 +107,7 @@ func TestDailyWorker_CLIOutageFallbackLogsMarksAndPings(t *testing.T) {
 	now := mustTime(t, mondayNoon)
 	var buf bytes.Buffer
 
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err, "a fallback send is a delivered send, not a job failure")
 
 	require.Len(t, del.Sends, 1, "the fallback still goes out")
@@ -155,7 +155,7 @@ func TestDailyWorker_UnusableReplyFallbackLogsMarksAndPings(t *testing.T) {
 	now := mustTime(t, mondayNoon)
 	var buf bytes.Buffer
 
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	require.Len(t, del.Sends, 1, "the fallback still goes out")
@@ -185,7 +185,7 @@ func TestDailyWorker_ModelSendCarriesNoMarker(t *testing.T) {
 	now := mustTime(t, mondayNoon)
 	var buf bytes.Buffer
 
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	require.Len(t, del.Sends, 1)
@@ -204,12 +204,12 @@ func TestDailyWorker_IdempotentSkipCarriesNoMarker(t *testing.T) {
 	outage := &provider.Fake{Script: []provider.Exchange{{Err: fmt.Errorf("synthetic backend down: %w", provider.ErrUnavailable)}}}
 	r := newComposeRunner(t, store, outage, del)
 	now := mustTime(t, mondayNoon)
-	_, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&bytes.Buffer{}))
+	_, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&bytes.Buffer{}))
 	require.NoError(t, err)
 
 	retry := now.Add(2 * time.Minute)
 	var buf bytes.Buffer
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(retry)}.Work(ctxAt(retry), jobLoggingTo(&buf))
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(retry)}.Work(ctxAt(retry), jobLoggingTo(&buf))
 	require.NoError(t, err)
 	assert.Nil(t, res.Output, "an idempotent skip carries no marker")
 	assert.NotContains(t, buf.String(), "compose fell back")
@@ -233,7 +233,7 @@ func TestDailyWorker_FallbackPingSuppressedAfterAnotherDaemonPinged(t *testing.T
 	r := newComposeRunner(t, store, cliOutageProvider(), del)
 	var buf bytes.Buffer
 
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(&buf))
 	require.NoError(t, err)
 
 	require.Len(t, del.Sends, 1, "the fallback still goes out")
@@ -261,7 +261,7 @@ func TestDailyWorker_FallbackWithoutJobLoggerUsesDefault(t *testing.T) {
 	r := newComposeRunner(t, newStore(t), cliOutageProvider(), del)
 	now := mustTime(t, mondayNoon)
 
-	res, err := dailyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), nil)
+	res, err := dailyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), nil)
 	require.NoError(t, err)
 	assert.Equal(t, composekit.FallbackProviderOutage, fallbackMarker(t, res).Reason)
 	assert.Equal(t, "workout", logLine(t, &buf, "compose fell back")["daemon"])

@@ -20,7 +20,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -96,14 +96,14 @@ type rig struct {
 
 // newRig builds a rig whose tripwire worker evaluates against workerClock, using
 // the capturing fake notifier.
-func newRig(t *testing.T, workerClock models.Clock) *rig {
+func newRig(t *testing.T, workerClock clock.Clock) *rig {
 	t.Helper()
 	return newRigWith(t, workerClock, &fakeNotifier{})
 }
 
 // newRigWith builds a rig over an arbitrary notifier — the seam for the real
 // notify.Discord in the full-path HTTP test.
-func newRigWith(t *testing.T, workerClock models.Clock, notif scheduler.Notifier) *rig {
+func newRigWith(t *testing.T, workerClock clock.Clock, notif scheduler.Notifier) *rig {
 	t.Helper()
 
 	store := storage.New(filepath.Join(t.TempDir(), ".lucid"))
@@ -142,7 +142,7 @@ func at(y int, mo time.Month, d, hh, mm int) time.Time {
 // ctxAt returns a context carrying a fixed clock at t — the clock the flywheel
 // scheduler tick and the runner both read.
 func ctxAt(t time.Time) context.Context {
-	return models.WithClock(context.Background(), models.NewFixedClock(t))
+	return clock.WithClock(context.Background(), clock.NewFixedClock(t))
 }
 
 // completedRec is a done close-out for date (mirrors internal/scheduler's fixture).
@@ -183,7 +183,7 @@ func upsertTripwire(t *testing.T, r *rig, upsertClock time.Time) {
 // captured send must be a single L1 to the user channel naming the survival floor.
 func TestRun_SilentDayFiresOneL1EndToEnd(t *testing.T) {
 	workerNow := at(2026, 7, 6, 9, 5) // reference day 07-05 (absent)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-04")) // 07-05 left absent -> one miss
 
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0)) // next fire 07-06 09:00
@@ -220,7 +220,7 @@ func TestRun_SilentDayThroughRealNotifierHTTP(t *testing.T) {
 	discord := notify.New("bot-secret", "USERCHAN", "WITCHAN", rewriteDoer{base: srv.URL, client: srv.Client()})
 
 	workerNow := at(2026, 7, 6, 9, 5)
-	r := newRigWith(t, models.NewFixedClock(workerNow), discord)
+	r := newRigWith(t, clock.NewFixedClock(workerNow), discord)
 	seedDay(t, r.store, completedRec("2026-07-04"))
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0))
 
@@ -240,7 +240,7 @@ func TestRun_SilentDayThroughRealNotifierHTTP(t *testing.T) {
 // bell enqueues and the runner posts the chain label to the user channel.
 func TestRun_BellPeriodicFiresToUser(t *testing.T) {
 	workerNow := at(2026, 7, 5, 21, 35)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 20, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: slugBell, Kind: kindBell, Cron: "30 21 * * *", Queue: queueName, Active: true,
 	}))
@@ -285,7 +285,7 @@ func seedNightReceipt(t *testing.T, a *storage.Adapter, date string) {
 // accountability window is not silently skipped.
 func TestRun_BellFallbackFiresWhenCompanionLeftNoReceipt(t *testing.T) {
 	workerNow := at(2026, 7, 5, 23, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	upsertBackstop(t, r, at(2026, 7, 5, 20, 0))
 
 	tickCtx := ctxAt(workerNow)
@@ -305,7 +305,7 @@ func TestRun_BellFallbackFiresWhenCompanionLeftNoReceipt(t *testing.T) {
 // At most one evening send per day, by construction.
 func TestRun_BellFallbackNoOpsWhenCompanionDelivered(t *testing.T) {
 	workerNow := at(2026, 7, 5, 23, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedNightReceipt(t, r.store, "2026-07-05")
 	upsertBackstop(t, r, at(2026, 7, 5, 20, 0))
 
@@ -329,7 +329,7 @@ func TestRun_BellFallbackNoOpsWhenCompanionDelivered(t *testing.T) {
 // double-sent by the two evening definitions coexisting.
 func TestRun_CompanionDisabledLeavesTheEveningToTheBell(t *testing.T) {
 	workerNow := at(2026, 7, 5, 23, 30)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store, false))
 
 	tickCtx := ctxAt(workerNow)
@@ -348,10 +348,10 @@ func TestRun_CompanionDisabledLeavesTheEveningToTheBell(t *testing.T) {
 // branch: a corrupt chain.json fails the run rather than being read as a quiet
 // evening.
 func TestBellFallbackWorker_SurfacesRunError(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 23, 5)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 23, 5)))
 	require.NoError(t, os.WriteFile(filepath.Join(r.store.Home(), "engine", "chain.json"), []byte("{not json"), 0o600))
 
-	w := bellFallbackWorker{sc: scheduler.New(r.store, r.notif), clock: models.NewFixedClock(at(2026, 7, 5, 23, 5))}
+	w := bellFallbackWorker{sc: scheduler.New(r.store, r.notif), clock: clock.NewFixedClock(at(2026, 7, 5, 23, 5))}
 	_, err := w.Work(ctxAt(at(2026, 7, 5, 23, 5)), &flywheel.Job[bellFallbackArgs]{})
 	require.Error(t, err)
 }
@@ -488,7 +488,7 @@ func findPeriodic(views []flywheel.PeriodicView, slug string) (flywheel.Periodic
 func TestBellDiscardDoesNotParkPeriodic(t *testing.T) {
 	bucket := at(2026, 7, 5, 19, 0)
 	notif := &deadlineNotifier{}
-	r := newRigWith(t, models.NewFixedClock(bucket), notif)
+	r := newRigWith(t, clock.NewFixedClock(bucket), notif)
 
 	// Declare the bell an hour before its mark, so the 19:00 bucket is its next fire.
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 18, 0)), r.db, flywheel.PeriodicSpec{
@@ -500,7 +500,7 @@ func TestBellDiscardDoesNotParkPeriodic(t *testing.T) {
 	require.Equal(t, 1, n, "the due bell enqueues exactly once")
 
 	// Drain the retry ladder with an unreachable endpoint: every attempt times out.
-	runCtx := models.WithClock(context.Background(), newSteppingClock(at(2026, 7, 5, 19, 5), 5*time.Minute))
+	runCtx := clock.WithClock(context.Background(), newSteppingClock(at(2026, 7, 5, 19, 5), 5*time.Minute))
 	require.NoError(t, r.runner.RunUntilIdle(runCtx))
 
 	jobs, err := flywheel.ListJobs(runCtx, r.db, flywheel.ListJobsParams{Kind: kindBell})
@@ -539,7 +539,7 @@ func TestRun_MissedFireCatchUpBoundedToOne(t *testing.T) {
 	// missed-fire catch-up: a supervised restart backfills only the most recent
 	// bucket after the daemon was down.
 	workerNow := at(2026, 7, 8, 9, 5) // reference day 07-07 (absent)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-06")) // 07-07 left absent -> one miss
 
 	// Next fire seeded at 07-06 09:00; node then "down" until 07-08 => the
@@ -562,7 +562,7 @@ func TestRun_MissedFireCatchUpBoundedToOne(t *testing.T) {
 // bucket), and exactly one L1 fires.
 func TestScheduler_TwoTicksEnqueueOneTripwire(t *testing.T) {
 	workerNow := at(2026, 7, 6, 9, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-04"))
 	upsertTripwire(t, r, at(2026, 7, 5, 12, 0))
 
@@ -584,10 +584,10 @@ func TestScheduler_TwoTicksEnqueueOneTripwire(t *testing.T) {
 // a second L1 even if a job were somehow re-dispatched.
 func TestTripwireWorker_SecondRunSameDayIsNoOp(t *testing.T) {
 	workerNow := at(2026, 7, 6, 9, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-04")) // 07-05 absent -> L1
 
-	w := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: models.NewFixedClock(workerNow), store: r.store}
+	w := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: clock.NewFixedClock(workerNow), store: r.store}
 	ctx := ctxAt(workerNow)
 
 	_, err := w.Work(ctx, &flywheel.Job[tripwireArgs]{})
@@ -609,9 +609,9 @@ func TestTripwireWorker_PresentedSuppressesUserSend(t *testing.T) {
 	workerNow := at(2026, 7, 6, 9, 5) // reference 07-05 absent -> one miss
 
 	// Presented: no user send, escalation still persisted.
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r.store, completedRec("2026-07-04"))
-	w := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: models.NewFixedClock(workerNow), store: r.store, presented: true}
+	w := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: clock.NewFixedClock(workerNow), store: r.store, presented: true}
 	_, err := w.Work(ctxAt(workerNow), &flywheel.Job[tripwireArgs]{})
 	require.NoError(t, err)
 	assert.Zero(t, r.notif.count(engine.ChannelUser), "the companion presents the verdict; the Engine sends nothing to the user")
@@ -620,9 +620,9 @@ func TestTripwireWorker_PresentedSuppressesUserSend(t *testing.T) {
 	assert.Equal(t, engine.EscalationL1, st.EscalationState, "escalation_state still persists in presented mode")
 
 	// Default: an identical Ledger fires exactly one user L1.
-	r2 := newRig(t, models.NewFixedClock(workerNow))
+	r2 := newRig(t, clock.NewFixedClock(workerNow))
 	seedDay(t, r2.store, completedRec("2026-07-04"))
-	w2 := tripwireWorker{sc: scheduler.New(r2.store, r2.notif), clock: models.NewFixedClock(workerNow), store: r2.store}
+	w2 := tripwireWorker{sc: scheduler.New(r2.store, r2.notif), clock: clock.NewFixedClock(workerNow), store: r2.store}
 	_, err = w2.Work(ctxAt(workerNow), &flywheel.Job[tripwireArgs]{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, r2.notif.count(engine.ChannelUser), "SuppressUserChannel:false reproduces today's user L1")
@@ -634,7 +634,7 @@ func TestTripwireWorker_PresentedSuppressesUserSend(t *testing.T) {
 // companion. The evening backstop is armed in the same pass: handing the window
 // to a single sender is only safe if something is watching for its silence.
 func TestUpsertPeriodics_SuppressDeactivatesBell(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	ctx := ctxAt(at(2026, 7, 5, 12, 0))
 
 	require.NoError(t, upsertPeriodics(ctx, r.db, r.store, true))
@@ -656,7 +656,7 @@ func TestUpsertPeriodics_SuppressDeactivatesBell(t *testing.T) {
 // tracks the inverse: it stands down as soon as the real bell is firing again,
 // so the evening never has two Engine senders armed at once.
 func TestUpsertPeriodics_SuppressTogglesBellBackOn(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	ctx := ctxAt(at(2026, 7, 5, 12, 0))
 
 	require.NoError(t, upsertPeriodics(ctx, r.db, r.store, true))
@@ -723,7 +723,7 @@ func TestRun_SuppressUserChannelDeactivatesBell(t *testing.T) {
 // periodics with the expected daily cron expressions. The backstop rides the
 // companion's 22:00 night cut-off plus the grace, not an offset from the bell.
 func TestUpsertPeriodics_RegistersBellAndTripwireFromChainMarks(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	ctx := ctxAt(at(2026, 7, 5, 12, 0))
 
 	require.NoError(t, upsertPeriodics(ctx, r.db, r.store, false))
@@ -743,7 +743,7 @@ func TestUpsertPeriodics_RegistersBellAndTripwireFromChainMarks(t *testing.T) {
 // TestUpsertPeriodics_IsIdempotentAcrossRestart: re-reconciling the same config
 // on a restart neither duplicates a definition nor changes its cadence.
 func TestUpsertPeriodics_IsIdempotentAcrossRestart(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	ctx := ctxAt(at(2026, 7, 5, 12, 0))
 
 	require.NoError(t, upsertPeriodics(ctx, r.db, r.store, false))
@@ -896,7 +896,7 @@ func TestRun_PropagatesReconcileError(t *testing.T) {
 // TestUpsertPeriodics_RejectsMalformedClockMark: an out-of-range tripwire mark
 // is rejected at reconcile rather than scheduled.
 func TestUpsertPeriodics_RejectsMalformedClockMark(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	chain, err := r.store.ReadChainConfig()
 	require.NoError(t, err)
 	chain.Escalation.TripwireTime = "24:61"
@@ -910,7 +910,7 @@ func TestUpsertPeriodics_RejectsMalformedClockMark(t *testing.T) {
 // reconcile loudly instead of leaving the daemon running with no periodics — a
 // silently empty schedule is the failure this whole change exists to prevent.
 func TestUpsertPeriodics_SurfacesJobStoreError(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	_ = r.sqlDB.Close()
 
 	err := upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store, false)
@@ -938,10 +938,10 @@ func TestRun_SurfacesEngineScaffoldError(t *testing.T) {
 // branch: tripwire state reads fine (fresh Ledger), but a corrupt chain.json
 // fails the run itself.
 func TestTripwireWorker_SurfacesRunError(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 6, 9, 5)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 6, 9, 5)))
 	require.NoError(t, os.WriteFile(filepath.Join(r.store.Home(), "engine", "chain.json"), []byte("{not json"), 0o600))
 
-	tw := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: models.NewFixedClock(at(2026, 7, 6, 9, 5)), store: r.store}
+	tw := tripwireWorker{sc: scheduler.New(r.store, r.notif), clock: clock.NewFixedClock(at(2026, 7, 6, 9, 5)), store: r.store}
 	_, err := tw.Work(ctxAt(at(2026, 7, 6, 9, 5)), &flywheel.Job[tripwireArgs]{})
 	require.Error(t, err)
 }
@@ -949,7 +949,7 @@ func TestTripwireWorker_SurfacesRunError(t *testing.T) {
 // TestUpsertPeriodics_SurfacesChainReadError covers the reconcile's chain-read
 // error branch on a corrupt chain.json.
 func TestUpsertPeriodics_SurfacesChainReadError(t *testing.T) {
-	r := newRig(t, models.NewFixedClock(at(2026, 7, 5, 12, 0)))
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 5, 12, 0)))
 	require.NoError(t, os.WriteFile(filepath.Join(r.store.Home(), "engine", "chain.json"), []byte("{not json"), 0o600))
 
 	err := upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store, false)
@@ -968,11 +968,11 @@ func TestWorkers_SurfaceStoreErrors(t *testing.T) {
 	_, err := bellWorker{sc: sc}.Work(context.Background(), &flywheel.Job[bellArgs]{})
 	require.Error(t, err, "the bell worker surfaces a store failure")
 
-	bf := bellFallbackWorker{sc: sc, clock: models.NewFixedClock(at(2026, 7, 5, 23, 5))}
+	bf := bellFallbackWorker{sc: sc, clock: clock.NewFixedClock(at(2026, 7, 5, 23, 5))}
 	_, err = bf.Work(ctxAt(at(2026, 7, 5, 23, 5)), &flywheel.Job[bellFallbackArgs]{})
 	require.Error(t, err, "the backstop worker surfaces a store failure")
 
-	tw := tripwireWorker{sc: sc, clock: models.NewFixedClock(at(2026, 7, 6, 9, 5)), store: broken}
+	tw := tripwireWorker{sc: sc, clock: clock.NewFixedClock(at(2026, 7, 6, 9, 5)), store: broken}
 	_, err = tw.Work(ctxAt(at(2026, 7, 6, 9, 5)), &flywheel.Job[tripwireArgs]{})
 	require.Error(t, err, "the tripwire worker surfaces a store failure")
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,7 +50,7 @@ func TestBoot_ScaffoldsReconcilesAndDrains(t *testing.T) {
 			Pkg:      "flynodetest",
 			Queue:    "flynode-test",
 			DBPath:   dbPath,
-			Clock:    models.NewFixedClock(fixedNow()),
+			Clock:    clock.NewFixedClock(fixedNow()),
 			Store:    store,
 			Registry: flywheel.NewRegistry(),
 			Reconcile: func(_ context.Context, db flywheel.Executor) error {
@@ -91,7 +91,7 @@ func TestBoot_OpensJobDBInWALMode(t *testing.T) {
 			Pkg:       "flynodetest",
 			Queue:     "flynode-test",
 			DBPath:    dbPath,
-			Clock:     models.NewFixedClock(fixedNow()),
+			Clock:     clock.NewFixedClock(fixedNow()),
 			Store:     &fakeScaffold{},
 			Registry:  flywheel.NewRegistry(),
 			Reconcile: func(context.Context, flywheel.Executor) error { return nil },
@@ -159,7 +159,7 @@ func TestBoot_ReconcileErrorAborts(t *testing.T) {
 		Pkg:      "flynodetest",
 		Queue:    "flynode-test",
 		DBPath:   filepath.Join(t.TempDir(), "job.db"),
-		Clock:    models.NewFixedClock(fixedNow()),
+		Clock:    clock.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{},
 		Registry: flywheel.NewRegistry(),
 		Reconcile: func(context.Context, flywheel.Executor) error {
@@ -177,7 +177,7 @@ func TestBoot_ScaffoldErrorAborts(t *testing.T) {
 		Pkg:      "flynodetest",
 		Queue:    "flynode-test",
 		DBPath:   filepath.Join(t.TempDir(), "job.db"),
-		Clock:    models.NewFixedClock(fixedNow()),
+		Clock:    clock.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{err: errors.New("no disk")},
 		Registry: flywheel.NewRegistry(),
 		Reconcile: func(context.Context, flywheel.Executor) error {
@@ -214,14 +214,14 @@ func TestResolveDBPath(t *testing.T) {
 // TestResolveClock proves an injected clock wins and, absent one, the clock on
 // ctx (else a real-time default) is returned.
 func TestResolveClock(t *testing.T) {
-	injected := models.NewFixedClock(fixedNow())
+	injected := clock.NewFixedClock(fixedNow())
 
 	t.Run("injected clock wins", func(t *testing.T) {
 		got := ResolveClock(context.Background(), injected)
 		assert.Equal(t, fixedNow(), got.Now(context.Background()))
 	})
 	t.Run("falls back to the ctx clock", func(t *testing.T) {
-		ctx := models.WithClock(context.Background(), injected)
+		ctx := clock.WithClock(context.Background(), injected)
 		got := ResolveClock(ctx, nil)
 		assert.Equal(t, fixedNow(), got.Now(ctx))
 	})

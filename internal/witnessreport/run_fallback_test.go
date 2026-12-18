@@ -13,7 +13,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -103,7 +103,7 @@ func fallbackMarker(t *testing.T, res flywheel.Result) flynode.FallbackMarker {
 // workAt runs the weekly worker once at now with a job logging to buf.
 func workAt(t *testing.T, r *Runner, now time.Time, buf *bytes.Buffer) flywheel.Result {
 	t.Helper()
-	res, err := weeklyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(buf))
+	res, err := weeklyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), jobLoggingTo(buf))
 	require.NoError(t, err, "a fallback send is a delivered send, not a job failure")
 	return res
 }
@@ -307,7 +307,7 @@ func TestWeeklyWorker_FallbackWithoutJobLoggerUsesDefault(t *testing.T) {
 	r := newComposeRunner(t, runStore(t), cliOutageProvider(), del)
 	now := reportNow()
 
-	res, err := weeklyWorker{r: r, clock: models.NewFixedClock(now)}.Work(ctxAt(now), nil)
+	res, err := weeklyWorker{r: r, clock: clock.NewFixedClock(now)}.Work(ctxAt(now), nil)
 	require.NoError(t, err)
 	assert.Equal(t, composekit.FallbackProviderOutage, fallbackMarker(t, res).Reason)
 	assert.Equal(t, "witness", logLine(t, &buf, "compose fell back")["daemon"])
