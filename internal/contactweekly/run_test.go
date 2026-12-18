@@ -13,13 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
 	"github.com/mrz1836/lucid/internal/contact"
@@ -121,10 +118,9 @@ func ctxAt(t time.Time) context.Context {
 }
 
 // newJobDB opens and migrates a throwaway job DB.
-func newJobDB(t *testing.T) *gorm.DB {
+func newJobDB(t *testing.T) flywheel.Executor {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "contact-weekly.db")), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, _ := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "contact-weekly.db"))
 	require.NoError(t, flywheel.Migrate(db))
 	return db
 }
@@ -572,7 +568,7 @@ func TestUpsertWeeklyPeriodic_RejectsMalformedConfig(t *testing.T) {
 // rig is a flywheel runtime over an isolated Ledger and a throwaway job DB:
 // the scheduler (BackfillCap 1) and a runner share one registry.
 type rig struct {
-	db     *gorm.DB
+	db     flywheel.Executor
 	store  *storage.Adapter
 	del    *lucidtest.FakeDeliverer
 	sched  *flywheel.Scheduler
@@ -670,15 +666,11 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer func() {
-			if sqlDB, e := db.DB(); e == nil {
-				_ = sqlDB.Close()
-			}
-		}()
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		return lerr == nil && len(views) == 1 && views[0].Slug == slugWeekly
 	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the weekly periodic")

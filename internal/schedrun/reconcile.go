@@ -5,7 +5,6 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"gorm.io/gorm"
 
 	"github.com/mrz1836/lucid/internal/flynode"
 )
@@ -74,7 +73,7 @@ type ReconcileReport = flynode.ReconcileReport
 //
 // The pass itself is [flynode.Reconcile], shared with the companion's own job
 // store; only the intended-active guard below is the Engine's.
-func Reconcile(ctx context.Context, db *gorm.DB, opts ReconcileOptions) (ReconcileReport, error) {
+func Reconcile(ctx context.Context, db flywheel.Executor, opts ReconcileOptions) (ReconcileReport, error) {
 	return flynode.Reconcile(ctx, db, flynode.ReconcileOptions{
 		Pkg:      pkgName,
 		Intended: engineGuard(opts.CompanionEnabled),

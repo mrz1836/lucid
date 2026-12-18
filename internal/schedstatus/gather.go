@@ -3,6 +3,7 @@ package schedstatus
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,12 +243,13 @@ func GatherDB(ctx context.Context, path string) DBInput {
 		return in
 	}
 
-	db, err := openReadOnly(path)
+	sqlDB, err := openReadOnly(path)
 	if err != nil {
 		in.Err = err.Error()
 		return in
 	}
-	defer closeDB(db)
+	defer closeDB(sqlDB)
+	db := flywheel.WrapSQL(sqlDB)
 
 	views, err := flywheel.ListPeriodics(ctx, db)
 	if err != nil {
@@ -390,11 +392,12 @@ func scanFallbackStore(ctx context.Context, since time.Time, s FallbackStore) ([
 		return nil, errDirectoryNotDB
 	}
 
-	db, err := openReadOnly(s.Path)
+	sqlDB, err := openReadOnly(s.Path)
 	if err != nil {
 		return nil, err
 	}
-	defer closeDB(db)
+	defer closeDB(sqlDB)
+	db := flywheel.WrapSQL(sqlDB)
 
 	var entries []ComposeFallback
 	for _, kind := range s.Kinds {
@@ -410,7 +413,7 @@ func scanFallbackStore(ctx context.Context, since time.Time, s FallbackStore) ([
 // scanFallbackKind lists one kind's succeeded jobs finalized at or after since
 // and keeps those whose successful attempt carries the fallback marker. Only the
 // job listing can fail the store; a per-job read failure skips that job.
-func scanFallbackKind(ctx context.Context, db *gorm.DB, store, kind string, since time.Time) ([]ComposeFallback, error) {
+func scanFallbackKind(ctx context.Context, db flywheel.Executor, store, kind string, since time.Time) ([]ComposeFallback, error) {
 	jobs, err := flywheel.ListFinished(ctx, db, flywheel.ListFinishedParams{
 		States: []flywheel.JobState{flywheel.StateSucceeded},
 		Kind:   kind,
@@ -433,7 +436,7 @@ func scanFallbackKind(ctx context.Context, db *gorm.DB, store, kind string, sinc
 // carries the compose_fallback marker, returns the job as a report entry. The
 // finalize time keys the entry's time, window, and order. A failed run read, a
 // missing finalize time, or an output that is not a marker skips the job.
-func fallbackEntry(ctx context.Context, db *gorm.DB, store string, job flywheel.JobView) (ComposeFallback, bool) {
+func fallbackEntry(ctx context.Context, db flywheel.Executor, store string, job flywheel.JobView) (ComposeFallback, bool) {
 	if job.FinalizedAt == nil {
 		return ComposeFallback{}, false
 	}
@@ -507,12 +510,12 @@ func unreadableStoreNote(s FallbackStore, err error) string {
 // job-DB home) is encoded correctly, requests mode=ro so the inspector can never
 // write to the daemon's DB, and sets a short busy timeout so a transient lock from
 // the live daemon degrades to a brief retry rather than an instant failure.
-func openReadOnly(path string) (*gorm.DB, error) {
+func openReadOnly(path string) (*sql.DB, error) {
 	db, err := gorm.Open(sqlite.Open(readonlyDSN(path)), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		return nil, err
 	}
-	return db, nil
+	return db.DB()
 }
 
 // readonlyDSN builds the read-only file: DSN for path, percent-encoding it so a
@@ -526,10 +529,8 @@ func readonlyDSN(path string) string {
 	return u.String()
 }
 
-// closeDB closes the underlying sql.DB handle behind a gorm connection,
-// best-effort — a read-only reporter has nothing to flush.
-func closeDB(db *gorm.DB) {
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
-	}
+// closeDB closes a job DB [openReadOnly] opened, best-effort — a read-only
+// reporter has nothing to flush.
+func closeDB(db *sql.DB) {
+	_ = db.Close()
 }

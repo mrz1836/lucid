@@ -3,6 +3,7 @@ package schedstatus
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,15 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 )
 
 // fixtureQueue is the queue every synthetic fallback-fixture job runs on.
@@ -85,23 +84,20 @@ func fallbackOutput(t *testing.T, reason, errText string) string {
 }
 
 // openFixtureStore opens (creating) a job store at path read-write with the same
-// hardened pragmas the daemons open theirs with — WAL journaling included.
-func openFixtureStore(t *testing.T, path string) *gorm.DB {
+// hardened pragmas the daemons open theirs with — WAL journaling included. It
+// returns the store's executor and its pool, which [closeFixtureStore] closes.
+func openFixtureStore(t *testing.T, path string) (flywheel.Executor, *sql.DB) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	return db
+	return lucidtest.JobDB(t, dsn)
 }
 
-// closeFixtureStore closes a fixture handle so its WAL is checkpointed back into
+// closeFixtureStore closes a fixture's pool so its WAL is checkpointed back into
 // the store file before anything reads or hashes it.
-func closeFixtureStore(t *testing.T, db *gorm.DB) {
+func closeFixtureStore(t *testing.T, sqlDB *sql.DB) {
 	t.Helper()
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
 	require.NoError(t, sqlDB.Close())
 }
 
@@ -111,8 +107,8 @@ func closeFixtureStore(t *testing.T, db *gorm.DB) {
 // exactly that time. It returns the job ids in seed order.
 func seedFallbackStore(t *testing.T, path string, seeds ...fallbackSeed) []string {
 	t.Helper()
-	db := openFixtureStore(t, path)
-	defer closeFixtureStore(t, db)
+	db, sqlDB := openFixtureStore(t, path)
+	defer closeFixtureStore(t, sqlDB)
 	require.NoError(t, flywheel.Migrate(db))
 
 	reg := flywheel.NewRegistry()
@@ -146,20 +142,20 @@ func seedFallbackStore(t *testing.T, path string, seeds ...fallbackSeed) []strin
 // test-only way to stand up a row whose output is not JSON at all.
 func rewriteRunOutput(t *testing.T, path, jobID, raw string) {
 	t.Helper()
-	db := openFixtureStore(t, path)
-	defer closeFixtureStore(t, db)
-	res := db.Exec("UPDATE job_runs SET output = ? WHERE job_id = ?", raw, jobID)
-	require.NoError(t, res.Error)
-	require.Equal(t, int64(1), res.RowsAffected)
+	db, sqlDB := openFixtureStore(t, path)
+	defer closeFixtureStore(t, sqlDB)
+	n, err := db.Exec(context.Background(), "UPDATE job_runs SET output = $1 WHERE job_id = $2", raw, jobID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
 }
 
 // readRun reads a seeded job's newest run back through the public read API.
 func readRun(t *testing.T, path, jobID string) flywheel.JobRunView {
 	t.Helper()
-	db, err := openReadOnly(path)
+	sqlDB, err := openReadOnly(path)
 	require.NoError(t, err)
-	defer closeDB(db)
-	run, ok, err := flywheel.LatestRun(context.Background(), db, jobID)
+	defer closeDB(sqlDB)
+	run, ok, err := flywheel.LatestRun(context.Background(), flywheel.WrapSQL(sqlDB), jobID)
 	require.NoError(t, err)
 	require.True(t, ok)
 	return run
@@ -278,13 +274,14 @@ func TestSuccessfulRun(t *testing.T) {
 func TestFallbackEntry_SkipsUnreadableJob(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "companion.db")
 	seedFallbackStore(t, path)
-	db, err := openReadOnly(path)
+	sqlDB, err := openReadOnly(path)
 	require.NoError(t, err)
+	db := flywheel.WrapSQL(sqlDB)
 
 	_, ok := fallbackEntry(context.Background(), db, storeCompanion, flywheel.JobView{ID: "job-1", Kind: KindCompanionMorning})
 	assert.False(t, ok, "an unfinalized job is skipped")
 
-	closeDB(db)
+	closeDB(sqlDB)
 	fin := fallbackNow()
 	_, ok = fallbackEntry(context.Background(), db, storeCompanion, flywheel.JobView{ID: "job-1", Kind: KindCompanionMorning, FinalizedAt: &fin})
 	assert.False(t, ok, "a failed run read skips the job")
@@ -455,7 +452,8 @@ func TestGatherFallbacks_UnreadableStoreNotes(t *testing.T) {
 
 	// A database that holds no job table fails its listing: one note too.
 	bare := filepath.Join(dir, "bare.db")
-	closeFixtureStore(t, openFixtureStore(t, bare))
+	_, bareSQL := openFixtureStore(t, bare)
+	closeFixtureStore(t, bareSQL)
 	_, err := os.Stat(bare)
 	require.NoError(t, err)
 	got = GatherComposeFallbacks(context.Background(), now, threeStores("", bare, ""))

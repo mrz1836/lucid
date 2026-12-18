@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,6 +38,32 @@ func TestLedger(t *testing.T) {
 		home, a := lucidtest.Ledger(t, lucidtest.WithEngine(), lucidtest.WithObservations())
 		require.NotNil(t, a)
 		assertDir(t, home)
+	})
+}
+
+func TestJobDB(t *testing.T) {
+	t.Run("opens a store the runtime migrates and reads", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "job.db")
+		db, sqlDB := lucidtest.JobDB(t, path)
+		require.NotNil(t, sqlDB)
+		require.NoError(t, flywheel.Migrate(db))
+		require.NoError(t, flywheel.UpsertPeriodic(context.Background(), db, flywheel.PeriodicSpec{
+			Slug: "lucidtest-periodic", Kind: "lucidtest_kind", Cron: "0 6 * * *", Queue: "lucidtest", Active: true,
+		}))
+		require.NoError(t, sqlDB.Close(), "a test may close the pool before its end")
+
+		reopened, _ := lucidtest.JobDB(t, path)
+		views, err := flywheel.ListPeriodics(context.Background(), reopened)
+		require.NoError(t, err)
+		require.Len(t, views, 1, "the write reached the file, not only one connection")
+		assert.Equal(t, "lucidtest-periodic", views[0].Slug)
+	})
+	t.Run("a store that cannot be opened is an error, not a panic", func(t *testing.T) {
+		missingDir := filepath.Join(t.TempDir(), "absent", "job.db")
+		db, sqlDB, err := lucidtest.OpenJobDB("file:" + missingDir + "?mode=ro")
+		require.Error(t, err)
+		assert.Nil(t, db)
+		assert.Nil(t, sqlDB)
 	})
 }
 

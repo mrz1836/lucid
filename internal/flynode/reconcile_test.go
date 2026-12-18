@@ -2,6 +2,7 @@ package flynode
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,26 +35,33 @@ func ctxAt(t time.Time) context.Context {
 	return models.WithClock(context.Background(), models.NewFixedClock(t))
 }
 
+// openTestStore opens the job store dsn names for a test to seed or read: the
+// executor go-flywheel takes, over the store's database/sql pool, and the pool,
+// which is closed when the test ends (a test may close it sooner).
+func openTestStore(t *testing.T, dsn string) (flywheel.Executor, *sql.DB) {
+	t.Helper()
+	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
+	require.NoError(t, err)
+	sqlDB, err := gdb.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return flywheel.WrapSQL(sqlDB), sqlDB
+}
+
 // newSeamDB opens a migrated job store in a temp dir, so a test can drive
 // Reconcile against real rows rather than hand-built ones. The on-disk seam
-// ([ReconcileStore]) is exercised separately, by the error-tag cases.
-func newSeamDB(t *testing.T) *gorm.DB {
+// ([ReconcileStore]) is exercised separately, by the error-tag cases. It returns
+// the store's pool too, for the cases that close it under the pass.
+func newSeamDB(t *testing.T) (flywheel.Executor, *sql.DB) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "job.db")
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := openTestStore(t, filepath.Join(t.TempDir(), "job.db"))
 	require.NoError(t, MigrateJobStore(db))
-	t.Cleanup(func() {
-		if sqlDB, cerr := db.DB(); cerr == nil {
-			_ = sqlDB.Close()
-		}
-	})
-	return db
+	return db, sqlDB
 }
 
 // seedParked declares a periodic and switches it off — the state repair exists
 // for: the definition survives, but nothing will ever fire it again.
-func seedParked(t *testing.T, db *gorm.DB, slug string, seedAt time.Time) {
+func seedParked(t *testing.T, db flywheel.Executor, slug string, seedAt time.Time) {
 	t.Helper()
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedAt), db, flywheel.PeriodicSpec{
 		Slug: slug, Kind: slug, Cron: "0 6 * * *", Queue: reconcileQueue, Active: true,
@@ -64,7 +72,7 @@ func seedParked(t *testing.T, db *gorm.DB, slug string, seedAt time.Time) {
 // viewOf reads one periodic's whole current row back out of the store, so a test
 // can assert on what the store actually holds rather than on what the report
 // says about it.
-func viewOf(t *testing.T, db *gorm.DB, slug string, readAt time.Time) flywheel.PeriodicView {
+func viewOf(t *testing.T, db flywheel.Executor, slug string, readAt time.Time) flywheel.PeriodicView {
 	t.Helper()
 	views, err := flywheel.ListPeriodics(ctxAt(readAt), db)
 	require.NoError(t, err)
@@ -78,7 +86,7 @@ func viewOf(t *testing.T, db *gorm.DB, slug string, readAt time.Time) flywheel.P
 }
 
 // activeOf reads one periodic's active flag back out of the store.
-func activeOf(t *testing.T, db *gorm.DB, slug string, readAt time.Time) bool {
+func activeOf(t *testing.T, db flywheel.Executor, slug string, readAt time.Time) bool {
 	t.Helper()
 	return viewOf(t, db, slug, readAt).Active
 }
@@ -117,7 +125,7 @@ func TestReconcile_InjectedGuardDecidesWhatIsRepaired(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			now := reconcileNow()
-			db := newSeamDB(t)
+			db, _ := newSeamDB(t)
 			seedParked(t, db, slug, now.Add(-24*time.Hour))
 
 			report, err := Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: tc.guard})
@@ -145,7 +153,7 @@ func TestReconcile_NilGuardRepairsNothing(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-periodic"
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, _ := newSeamDB(t)
 	seedParked(t, db, slug, now.Add(-24*time.Hour))
 
 	report, err := Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam"})
@@ -164,7 +172,7 @@ func TestReconcile_SlugNarrowsThePassToOneRow(t *testing.T) {
 	t.Parallel()
 	const target, bystander = "seam-target", "seam-bystander"
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, _ := newSeamDB(t)
 	seedParked(t, db, target, now.Add(-24*time.Hour))
 	seedParked(t, db, bystander, now.Add(-24*time.Hour))
 
@@ -193,7 +201,7 @@ func TestReconcile_NoFireResetsTheCursorForward(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-periodic"
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, _ := newSeamDB(t)
 	seedParked(t, db, slug, now.Add(-24*time.Hour))
 	require.False(t, viewOf(t, db, slug, now).NextRunAt.After(now),
 		"the fixture has to start with a cursor in the past for the reset to mean anything")
@@ -231,12 +239,9 @@ func TestReconcileStore_RepairsAStoreOnDisk(t *testing.T) {
 
 	// Seed a parked periodic and then close the handle completely, so the pass
 	// has to open the store on its own the way the command layer makes it.
-	seed, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	seed, seedSQL := openTestStore(t, path)
 	require.NoError(t, MigrateJobStore(seed))
 	seedParked(t, seed, slug, now.Add(-24*time.Hour))
-	seedSQL, err := seed.DB()
-	require.NoError(t, err)
 	require.NoError(t, seedSQL.Close())
 
 	report, err := ReconcileStore(ctxAt(now), path, ReconcileOptions{
@@ -250,13 +255,7 @@ func TestReconcileStore_RepairsAStoreOnDisk(t *testing.T) {
 	assert.False(t, report.Reconciled[0].WasActive)
 
 	// Re-open independently: the repair outlived the connection that made it.
-	reopened, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if sqlDB, cerr := reopened.DB(); cerr == nil {
-			_ = sqlDB.Close()
-		}
-	})
+	reopened, _ := openTestStore(t, path)
 	assert.True(t, activeOf(t, reopened, slug, now), "the re-arm is durable")
 }
 

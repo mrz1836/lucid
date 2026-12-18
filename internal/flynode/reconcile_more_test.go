@@ -1,17 +1,15 @@
 package flynode
 
 import (
+	"context"
 	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // alwaysActive is the intended-active guard the re-arm error cases use: every
@@ -19,26 +17,17 @@ import (
 // candidate and the pass reaches the write it is meant to fail on.
 func alwaysActive(string) (bool, bool) { return true, true }
 
-// closeSeamDB closes a gorm handle's underlying pool. database/sql's Close is
-// idempotent, so a later t.Cleanup close on the same handle is a harmless no-op.
-func closeSeamDB(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
-	}
-}
-
 // seededStorePath seeds a single parked periodic into a fresh job store on disk
-// and returns its path with the seeding handle fully closed — so a test can
+// and returns its path with the seeding pool fully closed — so a test can
 // reopen it however it needs (query-only, say) the way the command layer does.
+// database/sql's Close is idempotent, so the cleanup's later close is a no-op.
 func seededStorePath(t *testing.T, slug string, seedAt time.Time) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "job.db")
-	seed, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	seed, seedSQL := openTestStore(t, path)
 	require.NoError(t, MigrateJobStore(seed))
 	seedParked(t, seed, slug, seedAt)
-	closeSeamDB(t, seed)
+	_ = seedSQL.Close()
 	return path
 }
 
@@ -47,27 +36,25 @@ func seededStorePath(t *testing.T, slug string, seedAt time.Time) string {
 // succeeds while any write (SetPeriodicActive, the reset transaction) fails.
 // That isolates the re-arm write failures without corrupting the store or
 // depending on file-mode behavior that is a no-op as root.
-func queryOnlyDB(t *testing.T, path string) *gorm.DB {
+func queryOnlyDB(t *testing.T, path string) flywheel.Executor {
 	t.Helper()
 	u := url.URL{Scheme: "file", Path: path}
 	q := url.Values{}
 	q.Set("_pragma", "query_only(1)")
 	u.RawQuery = q.Encode()
-	db, err := gorm.Open(sqlite.Open(u.String()), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	t.Cleanup(func() { closeSeamDB(t, db) })
+	db, _ := openTestStore(t, u.String())
 	return db
 }
 
 // TestReconcile_ListPeriodicsError_IsTagged: when the store cannot even be
-// listed (here, the handle is closed under it), the pass fails loudly with the
+// listed (here, the pool is closed under it), the pass fails loudly with the
 // caller's package tag rather than silently reporting a clean scan.
 func TestReconcile_ListPeriodicsError_IsTagged(t *testing.T) {
 	t.Parallel()
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, sqlDB := newSeamDB(t)
 	seedParked(t, db, "seam-periodic", now.Add(-24*time.Hour))
-	closeSeamDB(t, db) // the list below now runs against a closed pool
+	_ = sqlDB.Close() // the list below now runs against a closed pool
 
 	_, err := Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: alwaysActive})
 	require.Error(t, err)
@@ -109,7 +96,7 @@ func TestReconcile_NoFireResetsAnIntervalPeriodic(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-interval"
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, _ := newSeamDB(t)
 	seedAt := now.Add(-24 * time.Hour)
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedAt), db, flywheel.PeriodicSpec{
 		Slug: slug, Kind: slug, Every: 6 * time.Hour, Queue: reconcileQueue, Active: true,
@@ -130,7 +117,7 @@ func TestReconcile_NoFireResetsAnIntervalPeriodic(t *testing.T) {
 func TestNextRunOf_MissingSlugAfterRearm(t *testing.T) {
 	t.Parallel()
 	now := reconcileNow()
-	db := newSeamDB(t)
+	db, _ := newSeamDB(t)
 	seedParked(t, db, "present", now.Add(-24*time.Hour))
 
 	_, err := nextRunOf(ctxAt(now), db, "absent", "seam")
@@ -144,10 +131,33 @@ func TestNextRunOf_MissingSlugAfterRearm(t *testing.T) {
 func TestNextRunOf_ListError_IsTagged(t *testing.T) {
 	t.Parallel()
 	now := reconcileNow()
-	db := newSeamDB(t)
-	closeSeamDB(t, db)
+	db, sqlDB := newSeamDB(t)
+	_ = sqlDB.Close()
 
 	_, err := nextRunOf(ctxAt(now), db, "any", "seam")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "seam: list periodics")
+}
+
+// TestReconcile_NoFireResetNeedsThePool: the cursor reset runs its delete and
+// re-declare in a transaction of its own, which only the store's pool can begin.
+// Handed an executor over a transaction already open, the pass refuses before
+// writing anything, so a half-applied reset can never land inside someone
+// else's transaction.
+func TestReconcile_NoFireResetNeedsThePool(t *testing.T) {
+	t.Parallel()
+	const slug = "seam-periodic"
+	now := reconcileNow()
+	db, sqlDB := newSeamDB(t)
+	seedParked(t, db, slug, now.Add(-24*time.Hour))
+
+	tx, err := sqlDB.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	inTxStore := flywheel.WrapSQL(tx, flywheel.WithDialect(flywheel.DialectSQLite))
+	_, err = Reconcile(ctxAt(now), inTxStore, ReconcileOptions{Pkg: "seam", Intended: alwaysActive, NoFire: true})
+	require.ErrorIs(t, err, errCannotBegin)
+	assert.Contains(t, err.Error(), "seam: reset periodic")
+	require.NoError(t, tx.Rollback())
+
+	assert.False(t, activeOf(t, db, slug, now), "the refused reset wrote nothing")
 }

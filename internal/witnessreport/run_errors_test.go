@@ -6,12 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
 	"github.com/mrz1836/lucid/internal/lucidtest"
@@ -133,11 +130,10 @@ func TestRun_DBPathError(t *testing.T) {
 // TestUpsertWeeklyPeriodic_UpsertError: a valid mark against an un-migrated job DB
 // surfaces the flywheel upsert failure wrapped, rather than a partial reconcile.
 func TestUpsertWeeklyPeriodic_UpsertError(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "unmigrated.db")), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, _ := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "unmigrated.db"))
 
 	cfg := config.WitnessReportConfig{Time: "09:00", Weekday: 1}
-	err = upsertWeeklyPeriodic(ctxAt(reportNow()), db, cfg)
+	err := upsertWeeklyPeriodic(ctxAt(reportNow()), db, cfg)
 	require.Error(t, err, "an un-migrated DB fails the periodic upsert")
 	assert.Contains(t, err.Error(), "upsert weekly periodic")
 }

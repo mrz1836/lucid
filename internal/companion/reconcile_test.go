@@ -6,14 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/flynode"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/storage"
 )
 
@@ -22,7 +20,7 @@ import (
 // seedCompanion reconciles the production periodic set into a job store at
 // seedClock — the exact state a node boot leaves behind, so a reconcile test
 // starts from real rows rather than hand-built ones.
-func seedCompanion(t *testing.T, db *gorm.DB, store *storage.Adapter, seedClock time.Time) {
+func seedCompanion(t *testing.T, db flywheel.Executor, store *storage.Adapter, seedClock time.Time) {
 	t.Helper()
 	require.NoError(t, upsertPeriodics(ctxAt(seedClock), db, store))
 }
@@ -30,7 +28,7 @@ func seedCompanion(t *testing.T, db *gorm.DB, store *storage.Adapter, seedClock 
 // parkCompanion switches a periodic off, reproducing the state this whole pass
 // exists to repair: the definition survives, but nothing will ever fire it
 // again.
-func parkCompanion(t *testing.T, db *gorm.DB, slug string, parkClock time.Time) {
+func parkCompanion(t *testing.T, db flywheel.Executor, slug string, parkClock time.Time) {
 	t.Helper()
 	require.NoError(t, flywheel.SetPeriodicActive(ctxAt(parkClock), db, slug, false))
 }
@@ -40,7 +38,7 @@ func parkCompanion(t *testing.T, db *gorm.DB, slug string, parkClock time.Time) 
 // There is no cursor writer upstream, so the row is re-declared from its own
 // current definition at an older reference instant, which is exactly what an
 // occurrence elapsing with no tick looks like.
-func stall(t *testing.T, db *gorm.DB, slug string, stallClock time.Time) {
+func stall(t *testing.T, db flywheel.Executor, slug string, stallClock time.Time) {
 	t.Helper()
 	v, ok := findPeriodic(t, db, slug, stallClock)
 	require.True(t, ok, "cannot stall a periodic that is not there: %s", slug)
@@ -51,7 +49,7 @@ func stall(t *testing.T, db *gorm.DB, slug string, stallClock time.Time) {
 }
 
 // findPeriodic reads one periodic back out of a store by slug.
-func findPeriodic(t *testing.T, db *gorm.DB, slug string, readClock time.Time) (flywheel.PeriodicView, bool) {
+func findPeriodic(t *testing.T, db flywheel.Executor, slug string, readClock time.Time) (flywheel.PeriodicView, bool) {
 	t.Helper()
 	views, err := flywheel.ListPeriodics(ctxAt(readClock), db)
 	require.NoError(t, err)
@@ -64,7 +62,7 @@ func findPeriodic(t *testing.T, db *gorm.DB, slug string, readClock time.Time) (
 }
 
 // activeBySlug reads every periodic's active flag back out of a store.
-func activeBySlug(t *testing.T, db *gorm.DB, readClock time.Time) map[string]bool {
+func activeBySlug(t *testing.T, db flywheel.Executor, readClock time.Time) map[string]bool {
 	t.Helper()
 	views, err := flywheel.ListPeriodics(ctxAt(readClock), db)
 	require.NoError(t, err)
@@ -77,7 +75,7 @@ func activeBySlug(t *testing.T, db *gorm.DB, readClock time.Time) map[string]boo
 
 // cursorsBySlug reads every periodic's next run back out of a store, so a
 // no-op assertion can prove a healthy cursor was left exactly where it was.
-func cursorsBySlug(t *testing.T, db *gorm.DB, readClock time.Time) map[string]time.Time {
+func cursorsBySlug(t *testing.T, db flywheel.Executor, readClock time.Time) map[string]time.Time {
 	t.Helper()
 	views, err := flywheel.ListPeriodics(ctxAt(readClock), db)
 	require.NoError(t, err)
@@ -336,21 +334,18 @@ func TestReconcileStore_ReArmsAParkedPeriodicOnDisk(t *testing.T) {
 	store := newStore(t)
 	dbPath := filepath.Join(t.TempDir(), "companion.db")
 
-	seed, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	seed, seedSQL := lucidtest.JobDB(t, dbPath)
 	require.NoError(t, flywheel.Migrate(seed))
 	seedCompanion(t, seed, store, seedAt)
 	parkCompanion(t, seed, slugNight, seedAt)
-	closeGorm(seed)
+	_ = seedSQL.Close()
 
 	report, err := ReconcileStore(ctxAt(now), dbPath, ReconcileOptions{})
 	require.NoError(t, err)
 	require.Len(t, report.Reconciled, 1)
 	assert.Equal(t, slugNight, report.Reconciled[0].Slug)
 
-	read, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	defer closeGorm(read)
+	read, _ := lucidtest.JobDB(t, dbPath)
 	assert.True(t, activeBySlug(t, read, now)[slugNight], "the repair reached the file on disk")
 }
 

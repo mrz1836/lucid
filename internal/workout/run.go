@@ -21,7 +21,6 @@ import (
 
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/composekit"
@@ -413,7 +412,7 @@ func Run(ctx context.Context, o Options) error {
 		Clock:    clock,
 		Store:    o.Store,
 		Registry: reg,
-		Reconcile: func(ctx context.Context, db *gorm.DB) error {
+		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
 			return upsertPeriodic(ctx, db, o.Config.SlotTime)
 		},
 	})
@@ -430,7 +429,7 @@ func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
 // (WorkoutConfig.SlotTime, default midday). It is idempotent by slug, safe to
 // call on every boot; a malformed slot is rejected here rather than silently
 // mis-scheduled.
-func upsertPeriodic(ctx context.Context, db *gorm.DB, slot string) error {
+func upsertPeriodic(ctx context.Context, db flywheel.Executor, slot string) error {
 	cron, err := cronFromHM(slotOrDefault(slot))
 	if err != nil {
 		return err

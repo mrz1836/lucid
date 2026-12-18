@@ -8,15 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/companion"
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/provider"
 	"github.com/mrz1836/lucid/internal/storage"
 )
@@ -234,11 +232,11 @@ func TestRunScheduler_CompanionEnabled_WiresSuppression(t *testing.T) {
 // that never delivers, and the tripwire active.
 func bellSuppressed(t *testing.T, dbPath string) bool {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+	db, sqlDB, err := lucidtest.OpenJobDB(dbPath)
 	if err != nil {
 		return false
 	}
-	defer closeGorm(t, db)
+	defer func() { _ = sqlDB.Close() }()
 	views, err := flywheel.ListPeriodics(context.Background(), db)
 	if err != nil || len(views) != 3 {
 		return false
@@ -253,24 +251,16 @@ func bellSuppressed(t *testing.T, dbPath string) bool {
 // companionPeriodics returns how many periodics the companion job DB carries.
 func companionPeriodics(t *testing.T, dbPath string) int {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+	db, sqlDB, err := lucidtest.OpenJobDB(dbPath)
 	if err != nil {
 		return -1
 	}
-	defer closeGorm(t, db)
+	defer func() { _ = sqlDB.Close() }()
 	views, err := flywheel.ListPeriodics(context.Background(), db)
 	if err != nil {
 		return -1
 	}
 	return len(views)
-}
-
-// closeGorm closes a gorm handle's pool so the poll loop leaks no FDs.
-func closeGorm(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
-	}
 }
 
 // Guard: the fire command is a no-args verb (a stray positional is a usage

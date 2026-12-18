@@ -9,13 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/engine"
 	"github.com/mrz1836/lucid/internal/flynode"
@@ -76,10 +73,9 @@ func ctxAt(t time.Time) context.Context {
 }
 
 // newJobDB opens and migrates a throwaway workout job DB.
-func newJobDB(t *testing.T) *gorm.DB {
+func newJobDB(t *testing.T) flywheel.Executor {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "workout.db")), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, _ := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "workout.db"))
 	require.NoError(t, flywheel.Migrate(db))
 	return db
 }
@@ -359,7 +355,7 @@ func TestUpsertPeriodic_RejectsMalformedSlot(t *testing.T) {
 // the scheduler (BackfillCap 1) and a deterministic runner share one registry,
 // and the fake deliverer captures the sends.
 type rig struct {
-	db     *gorm.DB
+	db     flywheel.Executor
 	store  *storage.Adapter
 	del    *lucidtest.FakeDeliverer
 	comp   *fakeComposer
@@ -436,11 +432,11 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		return lerr == nil && len(views) == 1
 	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the daily periodic")
@@ -451,13 +447,6 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 		require.NoError(t, rerr, "a canceled node drains cleanly")
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after cancellation")
-	}
-}
-
-// closeGorm closes a gorm handle's underlying pool so the poll loop leaks no FDs.
-func closeGorm(db *gorm.DB) {
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/composekit"
@@ -701,7 +700,7 @@ func Run(ctx context.Context, o Options) error {
 		Clock:    clock,
 		Store:    o.Store,
 		Registry: reg,
-		Reconcile: func(ctx context.Context, db *gorm.DB) error {
+		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
 			return upsertWeeklyPeriodic(ctx, db, o.Config)
 		},
 	})
@@ -717,7 +716,7 @@ func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
 // upsertWeeklyPeriodic reconciles the one weekly periodic from the config
 // Time/Weekday — the Monday-morning mark landing after Sunday's reflection
 // window. It is idempotent by slug, safe to call on every boot.
-func upsertWeeklyPeriodic(ctx context.Context, db *gorm.DB, cfg config.WitnessReportConfig) error {
+func upsertWeeklyPeriodic(ctx context.Context, db flywheel.Executor, cfg config.WitnessReportConfig) error {
 	cron, err := weeklyCron(cfg.Time, cfg.Weekday)
 	if err != nil {
 		return err

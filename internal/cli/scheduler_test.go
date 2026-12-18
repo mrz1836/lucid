@@ -9,15 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/schedstatus"
 	"github.com/mrz1836/lucid/internal/storage"
 )
@@ -43,15 +41,11 @@ func setSchedulerEnv(t *testing.T) {
 // still being created — the poll predicate the daemon drain tests wait on before
 // they signal a stop.
 func slugsIn(path string) []string {
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
+	db, sqlDB, err := lucidtest.OpenJobDB(path)
 	if err != nil {
 		return nil
 	}
-	defer func() {
-		if sqlDB, e := db.DB(); e == nil {
-			_ = sqlDB.Close()
-		}
-	}()
+	defer func() { _ = sqlDB.Close() }()
 	views, lerr := flywheel.ListPeriodics(context.Background(), db)
 	if lerr != nil {
 		return nil
@@ -170,15 +164,11 @@ func TestSchedulerRun_GracefulStopDrainsClean(t *testing.T) {
 	// Wait until the daemon has reconciled both periodics: setup is complete and
 	// the flywheel node is running before we signal stop.
 	require.Eventually(t, func() bool {
-		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, err := lucidtest.OpenJobDB(dbPath)
 		if err != nil {
 			return false
 		}
-		defer func() {
-			if sqlDB, e := db.DB(); e == nil {
-				_ = sqlDB.Close()
-			}
-		}()
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		return lerr == nil && len(views) == 3
 	}, 10*time.Second, 25*time.Millisecond, "the daemon reconciles the bell, backstop, and tripwire periodics")
@@ -404,13 +394,9 @@ func seedReconcileEnv(t *testing.T) string {
 // readPeriodicActive reads the active flags back out of a job store on disk.
 func readPeriodicActive(t *testing.T, path string) map[string]bool {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
+	db, sqlDB, err := lucidtest.OpenJobDB(path)
 	require.NoError(t, err)
-	defer func() {
-		if sqlDB, cerr := db.DB(); cerr == nil {
-			_ = sqlDB.Close()
-		}
-	}()
+	defer func() { _ = sqlDB.Close() }()
 	views, err := flywheel.ListPeriodics(context.Background(), db)
 	require.NoError(t, err)
 	active := map[string]bool{}
@@ -674,14 +660,11 @@ func TestSchedulerReconcile_NoFireSkipsTheMissedSend(t *testing.T) {
 func TestSchedulerReconcile_ReportsAStuckCursorAndTheLateSend(t *testing.T) {
 	_, schedulerDB, _ := seedScheduler(t, true, "PROMPT\n")
 	stale := models.WithClock(context.Background(), models.NewFixedClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
-	db, err := gorm.Open(sqlite.Open(schedulerDB), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
 	require.NoError(t, flywheel.Migrate(db))
 	require.NoError(t, flywheel.UpsertPeriodic(stale, db, flywheel.PeriodicSpec{
 		Slug: schedstatus.SlugTripwire, Kind: "lucid_tripwire", Cron: "0 6 * * *", Queue: "lucid", Active: true,
 	}))
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
 	require.NoError(t, sqlDB.Close())
 
 	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "reconcile")

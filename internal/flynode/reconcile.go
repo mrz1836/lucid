@@ -35,6 +35,11 @@ const StaleCursorGrace = 24 * time.Hour
 // while every caller shares one sentinel to match on.
 var ErrJobStoreMissing = errors.New("job store not found")
 
+// errCannotBegin reports a store handed to the cursor reset that cannot begin
+// the transaction the reset's delete and re-declare share: an executor over a
+// transaction rather than over the store's pool.
+var errCannotBegin = errors.New("job store cannot begin a transaction")
+
 // IntendedActive answers whether a slug *should* be running, derived from
 // configuration and never guessed from the job store, plus whether the slug is
 // one the caller owns at all.
@@ -126,13 +131,13 @@ type ReconcileReport struct {
 // Every caller shares it — each daemon runs it at startup after seeding its own
 // periodics, and `lucid scheduler reconcile` runs it on demand across every
 // store — so no two of them can disagree about what "parked" means. The store is
-// whatever *gorm.DB it is handed, which is what lets one implementation repair
-// the Engine's job store and the companion's alike.
+// whatever job-store pool it is handed, which is what lets one implementation
+// repair the Engine's job store and the companion's alike.
 //
 // Beware that [BootConfig.Reconcile] is a different thing wearing a similar
 // name: that field is the caller's boot hook, and this is the shared pass such a
 // hook typically calls after it seeds its periodics.
-func Reconcile(ctx context.Context, db *gorm.DB, opts ReconcileOptions) (ReconcileReport, error) {
+func Reconcile(ctx context.Context, db flywheel.Executor, opts ReconcileOptions) (ReconcileReport, error) {
 	now := models.ClockFrom(ctx).Now(ctx)
 	views, err := flywheel.ListPeriodics(ctx, db)
 	if err != nil {
@@ -172,15 +177,16 @@ func ReconcileStore(ctx context.Context, dbPath string, opts ReconcileOptions) (
 	if _, err := os.Stat(dbPath); err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: %w at %q: start the scheduler daemon once to create it", pkg, ErrJobStoreMissing, dbPath)
 	}
-	db, err := gorm.Open(sqlite.Open(readWriteDSN(dbPath)), &gorm.Config{Logger: gormlogger.Discard})
+	gdb, err := gorm.Open(sqlite.Open(readWriteDSN(dbPath)), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: open job db %q: %w", pkg, dbPath, err)
 	}
-	defer func() {
-		if sqlDB, cerr := db.DB(); cerr == nil {
-			_ = sqlDB.Close()
-		}
-	}()
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return ReconcileReport{}, fmt.Errorf("%s: job db handle: %w", pkg, err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+	db := flywheel.WrapSQL(sqlDB)
 	if err = MigrateJobStore(db); err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: migrate job db: %w", pkg, err)
 	}
@@ -207,7 +213,7 @@ func Parked(v flywheel.PeriodicView, now time.Time) bool {
 // out late rather than never. NoFire instead resets the cursor forward, so the
 // periodic resumes at its next scheduled occurrence and the missed one is
 // skipped.
-func rearm(ctx context.Context, db *gorm.DB, v flywheel.PeriodicView, now time.Time, opts ReconcileOptions) (ReconciledPeriodic, error) {
+func rearm(ctx context.Context, db flywheel.Executor, v flywheel.PeriodicView, now time.Time, opts ReconcileOptions) (ReconciledPeriodic, error) {
 	entry := ReconciledPeriodic{Slug: v.Slug, WasActive: v.Active}
 	if opts.NoFire {
 		next, err := resetCursor(ctx, db, v, opts.pkg())
@@ -236,13 +242,13 @@ func rearm(ctx context.Context, db *gorm.DB, v flywheel.PeriodicView, now time.T
 // untouched. It is safe for exactly the periodics a caller's guard owns: every
 // one of them carries the empty args payload, which is what a re-declared spec
 // restores.
-func resetCursor(ctx context.Context, db *gorm.DB, v flywheel.PeriodicView, pkg string) (time.Time, error) {
+func resetCursor(ctx context.Context, db flywheel.Executor, v flywheel.PeriodicView, pkg string) (time.Time, error) {
 	spec := flywheel.PeriodicSpec{Slug: v.Slug, Kind: v.Kind, Queue: v.Queue, Cron: v.Cron, Active: true}
 	if v.IntervalSeconds > 0 {
 		spec.Cron = ""
 		spec.Every = time.Duration(v.IntervalSeconds) * time.Second
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	if err := inTx(ctx, db, func(tx flywheel.Executor) error {
 		if err := flywheel.DeletePeriodic(ctx, tx, v.Slug); err != nil && !errors.Is(err, flywheel.ErrPeriodicNotFound) {
 			return err
 		}
@@ -260,8 +266,31 @@ func resetCursor(ctx context.Context, db *gorm.DB, v flywheel.PeriodicView, pkg 
 	return next, nil
 }
 
+// inTx runs fn in a transaction begun on db and hands fn an executor on it:
+// the transaction commits when fn returns nil and rolls back when fn returns an
+// error or panics. db must be a job store's pool, as every caller's is; one that
+// cannot begin a transaction, such as an executor over a transaction already
+// open, is refused with [errCannotBegin] before anything runs.
+func inTx(ctx context.Context, db flywheel.Executor, fn func(tx flywheel.Executor) error) error {
+	pool, ok := db.(flywheel.Beginner)
+	if !ok {
+		return errCannotBegin
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	// A rollback after the commit changes nothing; before it, it undoes fn's
+	// writes, even when ctx was canceled part-way.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // nextRunOf reads one periodic's current cursor back out of the store.
-func nextRunOf(ctx context.Context, db *gorm.DB, slug, pkg string) (time.Time, error) {
+func nextRunOf(ctx context.Context, db flywheel.Executor, slug, pkg string) (time.Time, error) {
 	views, err := flywheel.ListPeriodics(ctx, db)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s: list periodics: %w", pkg, err)

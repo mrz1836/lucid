@@ -73,13 +73,13 @@ type ScaffoldStore interface {
 // boot as a clean stop (as the Engine does); Pkg tags the boot errors with the
 // daemon name so a supervised log still says which node failed.
 type BootConfig struct {
-	Pkg       string                                // daemon name, for error wrapping ("companion", …)
-	Queue     string                                // the node's single queue
-	DBPath    string                                // resolved job-DB path (see [ResolveDBPath])
-	Clock     models.Clock                          // resolved reference clock (see [ResolveClock])
-	Store     ScaffoldStore                         // engine scaffolder
-	Registry  *flywheel.Registry                    // the caller's worker registry
-	Reconcile func(context.Context, *gorm.DB) error // declare/repair the periodics
+	Pkg       string                                         // daemon name, for error wrapping ("companion", …)
+	Queue     string                                         // the node's single queue
+	DBPath    string                                         // resolved job-DB path (see [ResolveDBPath])
+	Clock     models.Clock                                   // resolved reference clock (see [ResolveClock])
+	Store     ScaffoldStore                                  // engine scaffolder
+	Registry  *flywheel.Registry                             // the caller's worker registry
+	Reconcile func(context.Context, flywheel.Executor) error // declare/repair the periodics
 }
 
 // Boot runs the shared daemon boot spine: put the clock on ctx, create the job
@@ -102,18 +102,22 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	// noise the daemon's flywheel slog does not need. Silence it. The DSN is
 	// hardened (WAL + busy_timeout + immediate txlock) so the flywheel startup
 	// connection check passes instead of failing on journal_mode=delete.
-	db, err := gorm.Open(sqlite.Open(jobDBDSN(cfg.DBPath)), &gorm.Config{Logger: gormlogger.Discard})
+	gdb, err := gorm.Open(sqlite.Open(jobDBDSN(cfg.DBPath)), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		return fmt.Errorf("%s: open job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
 	// SQLite is single-writer: pin one connection so the serialized flywheel
 	// claim never races a second writer, matching go-flywheel's own embedder
 	// contract (cmd/flywheel/db.go) and the enforced runner Concurrency 1.
-	sqlDB, err := db.DB()
+	sqlDB, err := gdb.DB()
 	if err != nil {
 		return fmt.Errorf("%s: job db handle: %w", cfg.Pkg, err)
 	}
 	sqlDB.SetMaxOpenConns(1)
+	// One executor over the pool serves everything that touches the store: the
+	// migration, the periodics, and both halves of the node. It wraps the pool,
+	// not a transaction, so the runner and the scheduler can begin their own.
+	db := flywheel.WrapSQL(sqlDB)
 	if err = MigrateJobStore(db); err != nil {
 		return fmt.Errorf("%s: migrate job db: %w", cfg.Pkg, err)
 	}

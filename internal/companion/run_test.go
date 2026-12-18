@@ -9,13 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/engine"
 	"github.com/mrz1836/lucid/internal/flynode"
@@ -75,17 +72,16 @@ func ctxAt(t time.Time) context.Context {
 }
 
 // newJobDB opens and migrates a throwaway companion job DB.
-func newJobDB(t *testing.T) *gorm.DB {
+func newJobDB(t *testing.T) flywheel.Executor {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "companion.db")), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	db, _ := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "companion.db"))
 	require.NoError(t, flywheel.Migrate(db))
 	return db
 }
 
 // periodicCrons reads the reconciled periodics back as a slug -> cron map, so a
 // mark assertion names the slug it is about.
-func periodicCrons(t *testing.T, db *gorm.DB, now time.Time) map[string]string {
+func periodicCrons(t *testing.T, db flywheel.Executor, now time.Time) map[string]string {
 	t.Helper()
 	views, err := flywheel.ListPeriodics(ctxAt(now), db)
 	require.NoError(t, err)
@@ -545,7 +541,7 @@ func TestUpsertPeriodics_RejectsMalformedClockMark(t *testing.T) {
 // DB: the scheduler (BackfillCap 1) and a deterministic runner share one
 // registry, and the fake deliverer captures the sends.
 type rig struct {
-	db     *gorm.DB
+	db     flywheel.Executor
 	store  *storage.Adapter
 	del    *lucidtest.FakeDeliverer
 	comp   *fakeComposer
@@ -666,11 +662,11 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		return lerr == nil && len(views) == 3
 	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the morning, night, and morning-backstop periodics")
@@ -698,14 +694,13 @@ func TestRun_StartupSelfHealArmsTheCompanionPeriodics(t *testing.T) {
 	// A fully parked store, seeded with the production marks so the boot
 	// reconcile preserves each cursor rather than re-declaring the schedule.
 	seedAt := at(2026, 7, 5, 12, 0)
-	seed, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
+	seed, seedSQL := lucidtest.JobDB(t, dbPath)
 	require.NoError(t, flywheel.Migrate(seed))
 	require.NoError(t, upsertPeriodics(ctxAt(seedAt), seed, store))
 	for _, slug := range []string{slugMorning, slugNight, slugMorningBackstop} {
 		require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedAt), seed, slug, false))
 	}
-	closeGorm(seed)
+	_ = seedSQL.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -723,11 +718,11 @@ func TestRun_StartupSelfHealArmsTheCompanionPeriodics(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		db, oerr := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: gormlogger.Discard})
+		db, sqlDB, oerr := lucidtest.OpenJobDB(dbPath)
 		if oerr != nil {
 			return false
 		}
-		defer closeGorm(db)
+		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
 		if lerr != nil || len(views) != 3 {
 			return false
@@ -790,13 +785,6 @@ func TestRun_StopDuringStartupIsACleanDrain(t *testing.T) {
 		Provider: defaultProvider(),
 		DBPath:   filepath.Join(t.TempDir(), "companion.db"),
 	}))
-}
-
-// closeGorm closes a gorm handle's underlying pool so the poll loop leaks no FDs.
-func closeGorm(db *gorm.DB) {
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
-	}
 }
 
 // TestRun_RejectsMissingCollaborators guards the required-field errors.

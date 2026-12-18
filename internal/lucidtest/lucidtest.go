@@ -3,12 +3,14 @@
 // New(t.TempDir()) + Scaffold() (+ ScaffoldEngine/ScaffoldObservations)
 // constructor every storage-exercising package used to re-roll. [FakeDeliverer]
 // is the shared text-message delivery double the companion and workout node
-// tests drive (their Deliverer interfaces are structurally identical).
+// tests drive (their Deliverer interfaces are structurally identical). [JobDB]
+// opens a daemon's go-flywheel job store for a test to seed or read.
 //
 // It imports internal/storage (and, for the delivery double, only the standard
-// library), so any package that already depends on storage may use it. The two
-// white-box test packages that cannot (a storage or observations package test
-// importing this would form an import cycle) keep their own thin local builders.
+// library; for the job store, go-flywheel), so any package that already depends
+// on storage may use it. The white-box test packages that cannot (a storage,
+// observations, or flynode package test importing this would form an import
+// cycle) keep their own thin local builders.
 package lucidtest
 
 import (
