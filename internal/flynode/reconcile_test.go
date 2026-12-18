@@ -8,13 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // These tests cover the reconcile *seam* only — the guard injection, the nil
@@ -35,14 +32,13 @@ func ctxAt(t time.Time) context.Context {
 	return models.WithClock(context.Background(), models.NewFixedClock(t))
 }
 
-// openTestStore opens the job store dsn names for a test to seed or read: the
-// executor go-flywheel takes, over the store's database/sql pool, and the pool,
-// which is closed when the test ends (a test may close it sooner).
+// openTestStore opens the job store dsn names for a test to seed or read, the
+// way the daemons open theirs ([OpenJobDB]): the executor go-flywheel takes, over
+// the store's database/sql pool, and the pool, which is closed when the test
+// ends (a test may close it sooner).
 func openTestStore(t *testing.T, dsn string) (flywheel.Executor, *sql.DB) {
 	t.Helper()
-	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
-	require.NoError(t, err)
-	sqlDB, err := gdb.DB()
+	sqlDB, err := OpenJobDB(dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	return flywheel.WrapSQL(sqlDB), sqlDB

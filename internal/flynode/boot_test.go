@@ -117,6 +117,39 @@ func TestBoot_OpensJobDBInWALMode(t *testing.T) {
 		"Boot opens the job DB in WAL mode so the flywheel startup check passes")
 }
 
+// TestOpenJobDB_AppliesTheHardenedPragmas pins what jobDBDSN means to the
+// driver: on the connection the open makes, the store journals in WAL, waits
+// five seconds on a lock, syncs at NORMAL, and enforces foreign keys — the
+// settings the node's startup connection check and the serialized claim rely on.
+func TestOpenJobDB_AppliesTheHardenedPragmas(t *testing.T) {
+	sqlDB, err := OpenJobDB(jobDBDSN(filepath.Join(t.TempDir(), "job.db")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	pragma := func(name string) string {
+		var value string
+		require.NoError(t, sqlDB.QueryRowContext(context.Background(), "PRAGMA "+name).Scan(&value), name)
+		return strings.ToLower(value)
+	}
+	assert.Equal(t, "wal", pragma("journal_mode"))
+	assert.Equal(t, "5000", pragma("busy_timeout"))
+	assert.Equal(t, "1", pragma("synchronous"), "synchronous is NORMAL")
+	assert.Equal(t, "1", pragma("foreign_keys"))
+}
+
+// TestOpenJobDB_FailsAtOpen proves the open connects before it returns: a store
+// that cannot be opened (here, a read-only open of a file that does not exist)
+// fails at the open, not at its first statement, which is what lets Boot and
+// ReconcileStore name the store in their "open job db" error.
+func TestOpenJobDB_FailsAtOpen(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent.db")
+
+	db, err := OpenJobDB("file:" + missing + "?mode=ro")
+	require.Error(t, err)
+	assert.Nil(t, db)
+	assert.NoFileExists(t, missing, "a failed read-only open creates nothing")
+}
+
 // TestBoot_ReconcileErrorAborts proves a Reconcile failure aborts the boot with
 // that exact error, before any node is built or run (a non-canceled ctx would
 // otherwise block forever in node.Run, so a prompt return is itself the proof).

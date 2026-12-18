@@ -4,11 +4,10 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/mrz1836/lucid/internal/flynode"
 )
 
 // JobDB opens the go-flywheel job store dsn names, for a test to seed, read, or
@@ -26,13 +25,10 @@ func JobDB(t *testing.T, dsn string) (flywheel.Executor, *sql.DB) {
 // OpenJobDB is [JobDB] for a caller that must not fail the test: a poll loop's
 // condition, which runs on a goroutine of its own and reads a store a daemon may
 // still be creating. It returns the open error instead, and the caller closes
-// the pool.
+// the pool. It opens the store the way the daemons do, through
+// [flynode.OpenJobDB].
 func OpenJobDB(dsn string) (flywheel.Executor, *sql.DB, error) {
-	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
-	if err != nil {
-		return nil, nil, err
-	}
-	sqlDB, err := gdb.DB()
+	sqlDB, err := flynode.OpenJobDB(dsn)
 	if err != nil {
 		return nil, nil, err
 	}

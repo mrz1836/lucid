@@ -8,11 +8,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
 	"github.com/mrz1836/go-foundation/models"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 // StaleCursorGrace is how far behind an *active* periodic's next run may fall
@@ -177,13 +174,9 @@ func ReconcileStore(ctx context.Context, dbPath string, opts ReconcileOptions) (
 	if _, err := os.Stat(dbPath); err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: %w at %q: start the scheduler daemon once to create it", pkg, ErrJobStoreMissing, dbPath)
 	}
-	gdb, err := gorm.Open(sqlite.Open(readWriteDSN(dbPath)), &gorm.Config{Logger: gormlogger.Discard})
+	sqlDB, err := OpenJobDB(readWriteDSN(dbPath))
 	if err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: open job db %q: %w", pkg, dbPath, err)
-	}
-	sqlDB, err := gdb.DB()
-	if err != nil {
-		return ReconcileReport{}, fmt.Errorf("%s: job db handle: %w", pkg, err)
 	}
 	defer func() { _ = sqlDB.Close() }()
 	db := flywheel.WrapSQL(sqlDB)

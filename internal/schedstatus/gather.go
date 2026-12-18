@@ -12,10 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	flywheel "github.com/mrz1836/go-flywheel"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mrz1836/lucid/internal/config"
 	"github.com/mrz1836/lucid/internal/engine"
@@ -511,11 +508,7 @@ func unreadableStoreNote(s FallbackStore, err error) string {
 // write to the daemon's DB, and sets a short busy timeout so a transient lock from
 // the live daemon degrades to a brief retry rather than an instant failure.
 func openReadOnly(path string) (*sql.DB, error) {
-	db, err := gorm.Open(sqlite.Open(readonlyDSN(path)), &gorm.Config{Logger: gormlogger.Discard})
-	if err != nil {
-		return nil, err
-	}
-	return db.DB()
+	return flynode.OpenJobDB(readonlyDSN(path))
 }
 
 // readonlyDSN builds the read-only file: DSN for path, percent-encoding it so a
