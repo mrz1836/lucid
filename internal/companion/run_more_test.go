@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -123,7 +123,7 @@ func TestMorningWorker_FireError_Propagates(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{SendErr: errors.New("discord 503")}
 	r, _ := newRunner(t, comp, del)
 	now := at(2026, 7, 6, 6, 0)
-	w := morningWorker{r: r, clock: models.NewFixedClock(now)}
+	w := morningWorker{r: r, clock: clock.NewFixedClock(now)}
 
 	_, err := w.Work(ctxAt(now), &flywheel.Job[companionArgs]{})
 	require.Error(t, err)
@@ -136,7 +136,7 @@ func TestNightWorker_FireError_Propagates(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{SendErr: errors.New("discord 503")}
 	r, _ := newRunner(t, comp, del)
 	now := at(2026, 7, 6, 19, 0)
-	w := nightWorker{r: r, clock: models.NewFixedClock(now)}
+	w := nightWorker{r: r, clock: clock.NewFixedClock(now)}
 
 	_, err := w.Work(ctxAt(now), &flywheel.Job[companionArgs]{})
 	require.Error(t, err)
@@ -150,7 +150,7 @@ func TestBackstopWorker_FireError_Propagates(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{SendErr: errors.New("discord 503")}
 	r, _ := newRunner(t, comp, del)
 	now := at(2026, 7, 6, 7, 0) // inside the 10:00 cut-off
-	w := morningBackstopWorker{r: r, clock: models.NewFixedClock(now)}
+	w := morningBackstopWorker{r: r, clock: clock.NewFixedClock(now)}
 
 	_, err := w.Work(ctxAt(now), &flywheel.Job[companionArgs]{})
 	require.Error(t, err)

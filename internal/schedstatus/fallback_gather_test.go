@@ -14,7 +14,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -127,7 +127,7 @@ func seedFallbackStore(t *testing.T, path string, seeds ...fallbackSeed) []strin
 
 	ids := make([]string, 0, len(seeds))
 	for _, s := range seeds {
-		ctx := models.WithClock(context.Background(), models.NewFixedClock(s.at))
+		ctx := clock.WithClock(context.Background(), clock.NewFixedClock(s.at))
 		payload, err := json.Marshal(s.args)
 		require.NoError(t, err)
 		id, err := flywheel.Enqueue(ctx, client, s.kind, payload, flywheel.InsertOpts{Queue: fixtureQueue, MaxAttempts: 1})

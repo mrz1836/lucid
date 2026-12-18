@@ -14,18 +14,17 @@ import (
 // TestSchedrunImportsNoModel is the agent-free guard for the scheduler write
 // path (P9 / ADR-0004: no LLM in the tripwire path). It parses every non-test
 // .go file in this package and asserts none imports a provider, an agent
-// package, or a vendor LLM SDK.
+// package, a vendor LLM SDK, or any package whose path contains "model".
 //
-// Unlike internal/scheduler's guard it deliberately does NOT forbid the bare
-// substring "model": this package hosts the go-flywheel wiring, and flywheel
-// legitimately imports go-foundation/models. Forbidding "model" here would
-// false-fail on that dependency — which is exactly why the flywheel driver lives
-// in this sibling package instead of internal/scheduler.
+// The bare "model" substring is the same catch-all internal/scheduler's guard
+// applies: it stops a model package the named entries do not list. The
+// go-flywheel wiring here takes its clock from go-foundation/clock, so no
+// legitimate import in this package contains the substring.
 func TestSchedrunImportsNoModel(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 
-	forbidden := []string{"internal/provider", "internal/agents", "openai", "anthropic", "/llm"}
+	forbidden := []string{"internal/provider", "internal/agents", "openai", "anthropic", "/llm", "model"}
 	fset := token.NewFileSet()
 	for _, e := range entries {
 		name := e.Name()

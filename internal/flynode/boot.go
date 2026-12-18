@@ -27,7 +27,7 @@ import (
 
 	_ "github.com/glebarez/go-sqlite" // registers the "sqlite" database/sql driver every job DB is opened with
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 )
 
 const (
@@ -102,7 +102,7 @@ type BootConfig struct {
 	Pkg       string                                         // daemon name, for error wrapping ("companion", …)
 	Queue     string                                         // the node's single queue
 	DBPath    string                                         // resolved job-DB path (see [ResolveDBPath])
-	Clock     models.Clock                                   // resolved reference clock (see [ResolveClock])
+	Clock     clock.Clock                                    // resolved reference clock (see [ResolveClock])
 	Store     ScaffoldStore                                  // engine scaffolder
 	Registry  *flywheel.Registry                             // the caller's worker registry
 	Reconcile func(context.Context, flywheel.Executor) error // declare/repair the periodics
@@ -117,7 +117,7 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	// One clock drives both the flywheel machinery (via the ctx) and each
 	// worker's reference instant, so a test's fixed clock moves them together and
 	// production inherits the real wall clock.
-	ctx = models.WithClock(ctx, ResolveClock(ctx, cfg.Clock))
+	ctx = clock.WithClock(ctx, ResolveClock(ctx, cfg.Clock))
 
 	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), dbDirPerm); err != nil {
 		return fmt.Errorf("%s: create job db dir: %w", cfg.Pkg, err)
@@ -173,15 +173,15 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	return node.Run(ctx)
 }
 
-// ResolveClock returns clock when the caller supplied one (tests inject a fixed
+// ResolveClock returns clk when the caller supplied one (tests inject a fixed
 // clock), else the clock already on ctx — so production inherits the real wall
 // clock and a test's clock drives the machinery and the workers together. It is
 // exported so a daemon resolves the same clock it embeds in its workers.
-func ResolveClock(ctx context.Context, clock models.Clock) models.Clock {
-	if clock != nil {
-		return clock
+func ResolveClock(ctx context.Context, clk clock.Clock) clock.Clock {
+	if clk != nil {
+		return clk
 	}
-	return models.ClockFrom(ctx)
+	return clock.ClockFrom(ctx)
 }
 
 // ResolveDBPath resolves a disposable job-DB path: an explicit override wins,

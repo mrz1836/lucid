@@ -6,12 +6,12 @@
 // idempotency, and bounded missed-fire catch-up so a daemon killed mid-evening
 // still fires the tripwire next morning after a supervised restart.
 //
-// It deliberately lives beside [scheduler] rather than inside it. The scheduler
-// package carries a purity guard that forbids the substring "model" in any
-// import, and go-flywheel legitimately imports go-foundation/models — so the
-// flywheel wiring has to sit in this sibling, whose own guard
-// (purity_test.go) forbids the model/agent/provider packages without the
-// false-positive on "models". No LLM is reachable from the write path.
+// It lives beside [scheduler] rather than inside it, which keeps the scheduler
+// package the pure decision (storage, the Engine, and the static templates,
+// driven by an explicit now) and puts the go-flywheel wiring and its clock
+// here. Both packages carry an import guard against the provider, agent, and
+// model packages (this one in purity_test.go), so no LLM is reachable from the
+// write path.
 package schedrun
 
 import (
@@ -21,7 +21,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/engine"
@@ -84,7 +84,7 @@ type Options struct {
 	Store    *storage.Adapter
 	Notifier scheduler.Notifier
 	DBPath   string
-	Clock    models.Clock
+	Clock    clock.Clock
 
 	// SuppressUserChannel hands the user-facing windows to the companion. When
 	// set, the tripwire worker runs [scheduler.Scheduler.RunTripwirePresented]
@@ -133,7 +133,7 @@ func (w bellWorker) Work(ctx context.Context, _ *flywheel.Job[bellArgs]) (flywhe
 // to, so the reference instant must be deterministic under test.
 type bellFallbackWorker struct {
 	sc    *scheduler.Scheduler
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindBellFallback.
@@ -156,7 +156,7 @@ func (w bellFallbackWorker) Work(ctx context.Context, _ *flywheel.Job[bellFallba
 // presented variant that withholds the Engine's own user send.
 type tripwireWorker struct {
 	sc        *scheduler.Scheduler
-	clock     models.Clock
+	clock     clock.Clock
 	store     *storage.Adapter
 	presented bool
 }
@@ -205,7 +205,7 @@ func Run(ctx context.Context, opts Options) error {
 		return errNoNotifier
 	}
 
-	clock := flynode.ResolveClock(ctx, opts.Clock)
+	clk := flynode.ResolveClock(ctx, opts.Clock)
 
 	dbPath, err := DefaultDBPath(opts.DBPath)
 	if err != nil {
@@ -213,13 +213,13 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	sc := scheduler.New(opts.Store, opts.Notifier)
-	reg := buildRegistry(sc, clock, opts.Store, opts.SuppressUserChannel)
+	reg := buildRegistry(sc, clk, opts.Store, opts.SuppressUserChannel)
 
 	return flynode.Boot(ctx, flynode.BootConfig{
 		Pkg:      pkgName,
 		Queue:    queueName,
 		DBPath:   dbPath,
-		Clock:    clock,
+		Clock:    clk,
 		Store:    opts.Store,
 		Registry: reg,
 		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
@@ -256,11 +256,11 @@ func startupErr(ctx context.Context, err error) error {
 // registered in both modes — which of them can actually fire is decided by the
 // periodics upsertPeriodics reconciles, not by what the registry knows how to
 // dispatch, so a mode flip needs no re-registration.
-func buildRegistry(sc *scheduler.Scheduler, clock models.Clock, store *storage.Adapter, presented bool) *flywheel.Registry {
+func buildRegistry(sc *scheduler.Scheduler, clk clock.Clock, store *storage.Adapter, presented bool) *flywheel.Registry {
 	reg := flywheel.NewRegistry()
 	flywheel.Register(reg, bellWorker{sc: sc})
-	flywheel.Register(reg, bellFallbackWorker{sc: sc, clock: clock})
-	flywheel.Register(reg, tripwireWorker{sc: sc, clock: clock, store: store, presented: presented})
+	flywheel.Register(reg, bellFallbackWorker{sc: sc, clock: clk})
+	flywheel.Register(reg, tripwireWorker{sc: sc, clock: clk, store: store, presented: presented})
 	return reg
 }
 

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -68,7 +68,7 @@ func at(y int, mo time.Month, d, hh, mm int) time.Time {
 
 // ctxAt returns a context carrying a fixed clock at t.
 func ctxAt(t time.Time) context.Context {
-	return models.WithClock(context.Background(), models.NewFixedClock(t))
+	return clock.WithClock(context.Background(), clock.NewFixedClock(t))
 }
 
 // newJobDB opens and migrates a throwaway companion job DB.
@@ -408,7 +408,7 @@ func TestBackstopWorker_DelegatesToFireBackstop(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{}
 	r, _ := newRunner(t, comp, del)
 	now := at(2026, 7, 6, 7, 0)
-	w := morningBackstopWorker{r: r, clock: models.NewFixedClock(now)}
+	w := morningBackstopWorker{r: r, clock: clock.NewFixedClock(now)}
 
 	_, err := w.Work(ctxAt(now), &flywheel.Job[companionArgs]{})
 	require.NoError(t, err)
@@ -426,7 +426,7 @@ func TestBackstopWorker_PastMorningCutoff_StandsDownSilently(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{}
 	r, _ := newRunner(t, comp, del)
 	now := at(2026, 7, 6, 10, 30)
-	w := morningBackstopWorker{r: r, clock: models.NewFixedClock(now)}
+	w := morningBackstopWorker{r: r, clock: clock.NewFixedClock(now)}
 
 	_, err := w.Work(ctxAt(now), &flywheel.Job[companionArgs]{})
 	require.NoError(t, err, "a backstop with nothing to do is not a job failure")
@@ -549,14 +549,14 @@ type rig struct {
 	runner *flywheel.Runner
 }
 
-func newRig(t *testing.T, clock models.Clock) *rig {
+func newRig(t *testing.T, clk clock.Clock) *rig {
 	t.Helper()
 	store := newStore(t)
 	db := newJobDB(t)
 	del := &lucidtest.FakeDeliverer{}
 	comp := &fakeComposer{res: Result{Text: "COMPOSED"}}
 	r := &Runner{compose: comp, deliver: del, store: store}
-	reg := buildRegistry(r, clock)
+	reg := buildRegistry(r, clk)
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
@@ -576,7 +576,7 @@ func newRig(t *testing.T, clock models.Clock) *rig {
 // worker, which composes and delivers to the user channel.
 func TestRun_MorningPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 6, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: slugMorning, Kind: kindMorning, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
@@ -597,7 +597,7 @@ func TestRun_MorningPeriodicFiresAndDelivers(t *testing.T) {
 // night worker end to end.
 func TestRun_NightPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 19, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: slugNight, Kind: kindNight, Cron: "0 19 * * *", Queue: queueName, Active: true,
 	}))
@@ -617,7 +617,7 @@ func TestRun_NightPeriodicFiresAndDelivers(t *testing.T) {
 // channel under the backstop note.
 func TestRun_MorningBackstopPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 7, 5)
-	r := newRig(t, models.NewFixedClock(workerNow))
+	r := newRig(t, clock.NewFixedClock(workerNow))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
 		Slug: slugMorningBackstop, Kind: kindMorningBackstop, Cron: "0 7 * * *", Queue: queueName, Active: true,
 	}))

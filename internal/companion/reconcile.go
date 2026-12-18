@@ -11,7 +11,7 @@ import (
 // ReconcileOptions configures one reconcile pass over the companion's job store.
 //
 // The reference instant and the clock every write stamps come from the context
-// ([models.WithClock]), the same way the daemon threads one clock through the
+// ([clock.WithClock]), the same way the daemon threads one clock through the
 // whole runtime — so a test's fixed clock moves the pass with it.
 type ReconcileOptions struct {
 	// NoFire re-arms without delivering the missed occurrence: the cursor is

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,7 +51,7 @@ func TestBoot_JobDBDirError(t *testing.T) {
 		Pkg:      "flynodetest",
 		Queue:    "flynode-test",
 		DBPath:   dbPath,
-		Clock:    models.NewFixedClock(fixedNow()),
+		Clock:    clock.NewFixedClock(fixedNow()),
 		Store:    &fakeScaffold{},
 		Registry: flywheel.NewRegistry(),
 		Reconcile: func(context.Context, flywheel.Executor) error {

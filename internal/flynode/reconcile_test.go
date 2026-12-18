@@ -9,7 +9,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +29,7 @@ func reconcileNow() time.Time { return time.Date(2026, 7, 29, 12, 0, 0, 0, time.
 // ctxAt returns a context carrying a fixed clock at t — the clock Reconcile
 // reads its reference instant from.
 func ctxAt(t time.Time) context.Context {
-	return models.WithClock(context.Background(), models.NewFixedClock(t))
+	return clock.WithClock(context.Background(), clock.NewFixedClock(t))
 }
 
 // openTestStore opens the job store dsn names for a test to seed or read, the

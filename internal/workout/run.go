@@ -20,7 +20,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/composekit"
@@ -341,7 +341,7 @@ type Options struct {
 	Injuries     InjuryReader
 	Notifier     Deliverer
 	DBPath       string
-	Clock        models.Clock
+	Clock        clock.Clock
 	Build        composekit.ProviderBuilder
 }
 
@@ -353,7 +353,7 @@ type workoutArgs struct{}
 // dailyWorker fires the workout slot.
 type dailyWorker struct {
 	r     *Runner
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindDaily.
@@ -387,7 +387,7 @@ func Run(ctx context.Context, o Options) error {
 		return errNoMetrics
 	}
 
-	clock := flynode.ResolveClock(ctx, o.Clock)
+	clk := flynode.ResolveClock(ctx, o.Clock)
 
 	dbPath, err := DefaultDBPath(o.DBPath)
 	if err != nil {
@@ -403,13 +403,13 @@ func Run(ctx context.Context, o Options) error {
 		Build:        o.Build,
 	}
 	runner := NewRunner(deps, o.Notifier, o.Store)
-	reg := buildRegistry(runner, clock)
+	reg := buildRegistry(runner, clk)
 
 	return flynode.Boot(ctx, flynode.BootConfig{
 		Pkg:      "workout",
 		Queue:    queueName,
 		DBPath:   dbPath,
-		Clock:    clock,
+		Clock:    clk,
 		Store:    o.Store,
 		Registry: reg,
 		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
@@ -419,9 +419,9 @@ func Run(ctx context.Context, o Options) error {
 }
 
 // buildRegistry registers the daily worker over one runner.
-func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
+func buildRegistry(r *Runner, clk clock.Clock) *flywheel.Registry {
 	reg := flywheel.NewRegistry()
-	flywheel.Register(reg, dailyWorker{r: r, clock: clock})
+	flywheel.Register(reg, dailyWorker{r: r, clock: clk})
 	return reg
 }
 

@@ -15,17 +15,18 @@ import (
 // §8): the post is a fixed template rendered from the deterministic due view,
 // so friend names must never reach a model provider. It parses every non-test
 // .go file here and asserts none imports a provider, an agent package, the
-// compose kit, or a vendor LLM SDK.
+// compose kit, a vendor LLM SDK, or any package whose path contains "model".
 //
-// Like flynode's guard it does NOT forbid the bare substring "model": the node
-// hosts the go-flywheel wiring, which legitimately imports go-foundation/models.
+// Like flynode's guard it forbids the bare substring "model" as a catch-all for
+// a model package the named entries do not list. The node takes its clock from
+// go-foundation/clock, so no legitimate import here contains the substring.
 func TestContactWeeklyIsModelFree(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 
 	forbidden := []string{
 		"internal/provider", "internal/agents", "internal/composekit",
-		"openai", "anthropic", "ollama", "genai", "/llm",
+		"openai", "anthropic", "ollama", "genai", "/llm", "model",
 	}
 	fset := token.NewFileSet()
 	var scanned int

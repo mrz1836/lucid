@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -116,7 +116,7 @@ func TestWorkPropagatesFireError(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{SendErr: errors.New("discord 503")}
 	r, _ := newRunner(t, comp, del)
 
-	w := dailyWorker{r: r, clock: models.NewFixedClock(at(2026, 7, 20, 12, 0))}
+	w := dailyWorker{r: r, clock: clock.NewFixedClock(at(2026, 7, 20, 12, 0))}
 	_, err := w.Work(context.Background(), &flywheel.Job[workoutArgs]{})
 	require.Error(t, err, "a fire failure propagates out of the worker")
 }

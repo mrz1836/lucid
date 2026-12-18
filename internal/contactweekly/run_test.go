@@ -14,7 +14,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -114,7 +114,7 @@ func newRunner(t *testing.T, due DueReader, del Deliverer) (*Runner, *storage.Ad
 
 // ctxAt returns a context carrying a fixed clock at t.
 func ctxAt(t time.Time) context.Context {
-	return models.WithClock(context.Background(), models.NewFixedClock(t))
+	return clock.WithClock(context.Background(), clock.NewFixedClock(t))
 }
 
 // newJobDB opens and migrates a throwaway job DB.
@@ -231,7 +231,7 @@ func TestFire_NothingDue_SkipsWithoutSending(t *testing.T) {
 
 	var buf bytes.Buffer
 	r.log = slog.New(slog.NewJSONHandler(&buf, nil))
-	res, err := weeklyWorker{r: r, clock: models.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), nil)
+	res, err := weeklyWorker{r: r, clock: clock.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), nil)
 	require.NoError(t, err)
 	b, err := json.Marshal(res.Output)
 	require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestFire_NothingDue_SkipsWithoutSending(t *testing.T) {
 
 	var jobBuf bytes.Buffer
 	job := &flywheel.Job[weeklyArgs]{Logger: slog.New(slog.NewJSONHandler(&jobBuf, nil))}
-	_, err = weeklyWorker{r: r, clock: models.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), job)
+	_, err = weeklyWorker{r: r, clock: clock.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), job)
 	require.NoError(t, err)
 	assert.Contains(t, jobBuf.String(), "contact weekly: nothing due — no post", "the job's own logger carries the line")
 	assert.Empty(t, del.Sends)
@@ -253,7 +253,7 @@ func TestFire_NothingDue_SkipsWithoutSending(t *testing.T) {
 func TestWork_DeliveredWeekRecordsNoMarker(t *testing.T) {
 	del := &lucidtest.FakeDeliverer{}
 	r, _ := newRunner(t, &fakeDue{view: sampleView()}, del)
-	res, err := weeklyWorker{r: r, clock: models.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), nil)
+	res, err := weeklyWorker{r: r, clock: clock.NewFixedClock(mondayMark())}.Work(ctxAt(mondayMark()), nil)
 	require.NoError(t, err)
 	assert.Nil(t, res.Output)
 	require.Len(t, del.Sends, 1)
@@ -575,13 +575,13 @@ type rig struct {
 	runner *flywheel.Runner
 }
 
-func newRig(t *testing.T, clock models.Clock, due DueReader) *rig {
+func newRig(t *testing.T, clk clock.Clock, due DueReader) *rig {
 	t.Helper()
 	store := runStore(t)
 	db := newJobDB(t)
 	del := &lucidtest.FakeDeliverer{}
 	r := &Runner{due: due, deliver: del, store: store, weekday: 1, markHM: "09:00"}
-	reg := buildRegistry(r, clock)
+	reg := buildRegistry(r, clk)
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
@@ -607,7 +607,7 @@ func (g *rig) seedPeriodic(t *testing.T) {
 // once and the runner posts the list to the user channel.
 func TestRun_WeeklyPeriodicFiresAndDelivers(t *testing.T) {
 	now := mondayMark().Add(5 * time.Minute)
-	g := newRig(t, models.NewFixedClock(now), &fakeDue{view: sampleView()})
+	g := newRig(t, clock.NewFixedClock(now), &fakeDue{view: sampleView()})
 	g.seedPeriodic(t)
 
 	n, err := g.sched.Tick(ctxAt(now))
@@ -628,7 +628,7 @@ func TestRun_WeeklyPeriodicFiresAndDelivers(t *testing.T) {
 // which delivers inside the cut-off; a further tick that day enqueues nothing.
 func TestRun_HostAsleepAcrossMark_OneLateAttempt(t *testing.T) {
 	wake := mondayMark().Add(25 * time.Hour) // Tuesday 10:00
-	g := newRig(t, models.NewFixedClock(wake), &fakeDue{view: sampleView()})
+	g := newRig(t, clock.NewFixedClock(wake), &fakeDue{view: sampleView()})
 	g.seedPeriodic(t)
 
 	n, err := g.sched.Tick(ctxAt(wake))

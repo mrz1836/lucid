@@ -10,7 +10,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -659,7 +659,7 @@ func TestSchedulerReconcile_NoFireSkipsTheMissedSend(t *testing.T) {
 // that a late send is about to arrive — or the operator is surprised by it.
 func TestSchedulerReconcile_ReportsAStuckCursorAndTheLateSend(t *testing.T) {
 	_, schedulerDB, _ := seedScheduler(t, true, "PROMPT\n")
-	stale := models.WithClock(context.Background(), models.NewFixedClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
+	stale := clock.WithClock(context.Background(), clock.NewFixedClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
 	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
 	require.NoError(t, flywheel.Migrate(db))
 	require.NoError(t, flywheel.UpsertPeriodic(stale, db, flywheel.PeriodicSpec{

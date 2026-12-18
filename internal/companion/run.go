@@ -8,7 +8,7 @@ import (
 	"time"
 
 	flywheel "github.com/mrz1836/go-flywheel"
-	"github.com/mrz1836/go-foundation/models"
+	"github.com/mrz1836/go-foundation/clock"
 
 	"github.com/mrz1836/lucid/internal/clockmark"
 	"github.com/mrz1836/lucid/internal/composekit"
@@ -415,7 +415,7 @@ type Options struct {
 	Verdict  VerdictReader
 	Notifier Deliverer
 	DBPath   string
-	Clock    models.Clock
+	Clock    clock.Clock
 	Build    composekit.ProviderBuilder
 }
 
@@ -427,7 +427,7 @@ type companionArgs struct{}
 // morningWorker fires the morning companion.
 type morningWorker struct {
 	r     *Runner
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindMorning.
@@ -447,7 +447,7 @@ func (w morningWorker) Work(ctx context.Context, job *flywheel.Job[companionArgs
 // nightWorker fires the night companion.
 type nightWorker struct {
 	r     *Runner
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindNight.
@@ -469,7 +469,7 @@ func (w nightWorker) Work(ctx context.Context, job *flywheel.Job[companionArgs])
 // the morning counterpart of the Engine's evening bell fallback.
 type morningBackstopWorker struct {
 	r     *Runner
-	clock models.Clock
+	clock clock.Clock
 }
 
 // Kind names the worker dispatched for kindMorningBackstop.
@@ -519,7 +519,7 @@ func Run(ctx context.Context, o Options) error {
 		return errNoVerdict
 	}
 
-	clock := flynode.ResolveClock(ctx, o.Clock)
+	clk := flynode.ResolveClock(ctx, o.Clock)
 
 	dbPath, err := DefaultDBPath(o.DBPath)
 	if err != nil {
@@ -528,13 +528,13 @@ func Run(ctx context.Context, o Options) error {
 
 	deps := Deps{Companion: o.Config, Provider: o.Provider, Numbers: o.Numbers, Verdict: o.Verdict, Chain: o.Store, Build: o.Build}
 	runner := NewRunner(deps, o.Notifier, o.Store)
-	reg := buildRegistry(runner, clock)
+	reg := buildRegistry(runner, clk)
 
 	return flynode.Boot(ctx, flynode.BootConfig{
 		Pkg:      "companion",
 		Queue:    queueName,
 		DBPath:   dbPath,
-		Clock:    clock,
+		Clock:    clk,
 		Store:    o.Store,
 		Registry: reg,
 		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
@@ -560,11 +560,11 @@ func Run(ctx context.Context, o Options) error {
 
 // buildRegistry registers the morning, night, and morning-backstop workers over
 // one runner.
-func buildRegistry(r *Runner, clock models.Clock) *flywheel.Registry {
+func buildRegistry(r *Runner, clk clock.Clock) *flywheel.Registry {
 	reg := flywheel.NewRegistry()
-	flywheel.Register(reg, morningWorker{r: r, clock: clock})
-	flywheel.Register(reg, nightWorker{r: r, clock: clock})
-	flywheel.Register(reg, morningBackstopWorker{r: r, clock: clock})
+	flywheel.Register(reg, morningWorker{r: r, clock: clk})
+	flywheel.Register(reg, nightWorker{r: r, clock: clk})
+	flywheel.Register(reg, morningBackstopWorker{r: r, clock: clk})
 	return reg
 }
 
