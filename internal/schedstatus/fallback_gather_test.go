@@ -462,6 +462,29 @@ func TestGatherFallbacks_UnreadableStoreNotes(t *testing.T) {
 	assert.Contains(t, got.Notes[0], "workout job store at "+bare+" is unreadable")
 }
 
+// TestGatherFallbacks_OlderStores: a store that is behind only in tables the scan
+// does not read still yields its entries; one whose job tables are behind yields
+// the restart advice in its note rather than a raw missing-column error.
+func TestGatherFallbacks_OlderStores(t *testing.T) {
+	now := fallbackNow()
+	path := filepath.Join(t.TempDir(), "workout.db")
+	seedFallbackStore(t, path, markerSeed(KindWorkoutDaily, now.Add(-time.Hour), fallbackOutput(t, "provider_outage", "")))
+	db, sqlDB := openFixtureStore(t, path)
+	lucidtest.RewindJobStore(t, db)
+
+	got := GatherComposeFallbacks(context.Background(), now, threeStores("", path, ""))
+	assert.Empty(t, got.Notes)
+	assert.Len(t, got.Entries, 1, "older periodics do not hide this store's fallbacks")
+
+	_, err := db.Exec(context.Background(), `ALTER TABLE jobs RENAME COLUMN priority TO older_priority`)
+	require.NoError(t, err)
+	closeFixtureStore(t, sqlDB)
+	got = GatherComposeFallbacks(context.Background(), now, threeStores("", path, ""))
+	assert.Empty(t, got.Entries)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], schemaBehind)
+}
+
 // TestGatherFallbacks_NeverWrites: the scan is read-only — each store file hashes
 // identically before and after, and no write-ahead log with content is left
 // beside it (an empty -wal/-shm side file is SQLite's, not store content).

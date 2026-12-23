@@ -1400,7 +1400,7 @@ makeup work exists anywhere in the system.
 
 The sends above defend the chain; this section defends the sends. A
 scheduled send is driven by a **periodic** — a durable row naming its
-slug, its cron, whether it is active, and when it next runs. Three rules
+slug, its cron, whether it is active, and when it next runs. Five rules
 bind that row, because a scheduled send that quietly stops existing is
 worse than one that visibly fails (P10: the record serves the practice):
 
@@ -1417,7 +1417,10 @@ worse than one that visibly fails (P10: the record serves the practice):
    the guard table in
    [`../usage/commands.md`](../usage/commands.md#scheduler-reconcile))
    but found inactive, or with its next run stuck in the past, is
-   re-armed and the missed occurrence fires. The guard is derived from
+   re-armed and the missed occurrence fires. A periodic that is
+   **paused** in the job store counts as parked too: it is released, and
+   resumes at its next scheduled occurrence without sending the ones the
+   pause held back. The guard is derived from
    configuration per slug, so the pass never re-arms a periodic that is
    *intended inactive* — a companion-suppressed bell stays suppressed,
    and `bell.enabled: false` stays off. On a healthy store it changes
@@ -1435,8 +1438,14 @@ worse than one that visibly fails (P10: the record serves the practice):
    is a fault the lever can fix — otherwise a parked companion window
    would be a send that stopped existing with nothing but a hand edit to
    bring it back, which is exactly the outcome this section forbids.
+5. **Catch-up is declared on each periodic, and is always "latest only".**
+   However many occurrences a down daemon missed, its next start fires
+   only the most recent one. Every periodic Lucid declares, in every job
+   store, carries that policy itself, through one shared declaration
+   helper; a guard test fails the build if a new periodic bypasses it. A
+   long outage therefore ends in one late send, never a replay.
 
-Two **backstops** complete the set: rules 1–4 keep a *periodic* alive, and
+Two **backstops** complete the set: rules 1–5 keep a *periodic* alive, and
 the backstops keep a *window* from falling silent when the send that owns
 it fails outright. The evening backstop (§"Consent amendment") covers the
 night; the morning backstop
@@ -1469,7 +1478,7 @@ unbacked morning failure is total silence rather than a plainer message.
 | `status.json` corrupt/missing | Rebuild silently | — | Regenerated from `days/` | By design (P2) |
 | Harness down at bell time | Nothing | — | None | **The chain runs anyway** — phone alarm is the Phase-0 fallback; a text-to-self is a valid record, backfilled via `/closeout backfill` (P10) |
 | A scheduled send's delivery fails (transport timeout, channel unreachable) until its retries are exhausted | Discard the **job**; the parent periodic stays active and its next run advances | (none — the send simply did not land; `scheduler status` reports the missed window) | Job store only; no Ledger effect | Automatic — the next occurrence fires normally. Tonight's record is repaired with `/closeout backfill` (P10) |
-| A periodic is *intended active* but found parked (inactive, or next run stuck in the past) | Re-arm on the next `scheduler run` startup; the missed occurrence fires | `scheduler status` reports an error line naming the slug **and** the repair command | Job store only | `lucid scheduler reconcile [--slug <slug>]` — never a hand edit of the job store |
+| A periodic is *intended active* but found parked (inactive, paused, or next run stuck in the past) | Re-arm on the next `scheduler run` startup; the missed occurrence fires, except after a pause, which resumes at the next occurrence | `scheduler status` reports an error line naming the slug **and** the repair command | Job store only | `lucid scheduler reconcile [--slug <slug>]` — never a hand edit of the job store |
 | A periodic is *intended inactive* (companion-suppressed bell, `bell.enabled: false`) | Left inactive by every reconcile pass | `scheduler status` reports "suppressed by companion (intended)" — OK, not a fault | None | (none — this is designed behavior, not a failure) |
 | Companion owns the evening window and left no verified `night` receipt for the logical day by the backstop mark | Evening backstop fires the bell template verbatim | The ordinary bell prompt (late) | Job store only | (none — the backstop *is* the recovery) |
 | Companion already delivered a verified `night` receipt for the logical day | Backstop is a no-op — at most one evening send per day | (none) | None | (none — designed) |

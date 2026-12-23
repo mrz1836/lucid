@@ -400,7 +400,7 @@ func TestUpsertWeeklyPeriodic_RejectsMalformedConfig(t *testing.T) {
 // --- Node wiring: end-to-end fire through the flywheel machinery -------------
 
 // rig is a weekly-report flywheel runtime over an isolated Ledger and throwaway
-// job DB: the scheduler (BackfillCap 1) and a deterministic runner share one
+// job DB: the scheduler and a deterministic runner share one
 // registry, and the fake deliverer captures the sends.
 type rig struct {
 	db     flywheel.Executor
@@ -422,7 +422,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
-		DB: db, Client: flywheel.NewClient(db), Driver: driver, BackfillCap: backfillCap,
+		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
@@ -439,7 +439,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 func TestRun_WeeklyPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := reportNow().Add(5 * time.Minute) // Monday 09:05
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(reportNow().Add(-time.Hour)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(reportNow().Add(-time.Hour)), r.db, flynode.Periodic{
 		Slug: slugWeekly, Kind: kindWeekly, Cron: "0 9 * * 1", Queue: queueName, Active: true,
 	}))
 
@@ -457,6 +457,21 @@ func TestRun_WeeklyPeriodicFiresAndDelivers(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok, "the fired report persists its receipt")
 	assert.Equal(t, "2026-W29", rec.Week)
+}
+
+// TestUpsertWeeklyPeriodic_MissedWeeksCatchUpOnce: a node down for weeks comes
+// back to one report, never one for every Monday it slept through.
+func TestUpsertWeeklyPeriodic_MissedWeeksCatchUpOnce(t *testing.T) {
+	wake := reportNow().Add(5 * time.Minute)
+	r := newRig(t, clock.NewFixedClock(wake))
+	cfg := config.WitnessReportConfig{Enabled: true, Time: "09:00", Weekday: 1}
+	require.NoError(t, upsertWeeklyPeriodic(ctxAt(reportNow().AddDate(0, 0, -22)), r.db, cfg))
+
+	n, err := r.sched.Tick(ctxAt(wake))
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "four missed Mondays catch up as one")
+	require.NoError(t, r.runner.RunUntilIdle(ctxAt(wake)))
+	assert.Len(t, r.del.Embeds, 1)
 }
 
 // --- Run: production wiring --------------------------------------------------

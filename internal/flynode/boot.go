@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "github.com/glebarez/go-sqlite" // registers the "sqlite" database/sql driver every job DB is opened with
 	flywheel "github.com/mrz1836/go-flywheel"
@@ -39,10 +40,12 @@ const (
 	// CGO) that go-flywheel's own CLI opens its SQLite store with.
 	sqliteDriver = "sqlite"
 
-	// backfillCap fires only the single most-recent missed bucket on a supervised
-	// restart — the bounded catch-up every Lucid daemon shares (ADR-0004) — so a
-	// host asleep across a fire time wakes to one late attempt, not a replay.
-	backfillCap = 1
+	// idlePollInterval is how often an idle runner checks its store for due work.
+	// It is only the safety net: the node's wake-up hub starts a job the moment it
+	// is enqueued due, so a scheduled send still leaves on its mark. What waits for
+	// a poll is a job that becomes due on its own — a retry whose backoff ran out —
+	// which may start up to this much later.
+	idlePollInterval = 5 * time.Second
 )
 
 // jobDBDSN builds the hardened SQLite DSN for the disposable job DB: WAL
@@ -150,6 +153,9 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	// One Driver instance shared by the runner and the scheduler: flywheel wants
 	// the two halves of a node speaking to the store through the same driver.
 	driver := flywheel.NewSQLiteDriver(db)
+	// One wake-up hub shared by the node and the client the scheduler enqueues
+	// through, so a periodic fire wakes the runner as soon as it commits.
+	wakeups := flywheel.NewWakeups()
 	node, err := flywheel.NewNode(flywheel.NodeConfig{
 		Runners: []flywheel.RunnerConfig{{
 			DB:       db,
@@ -159,13 +165,17 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 			// SQLite is single-writer: one runner claiming every class.
 			ClaimAnyClass: true,
 			Concurrency:   1,
+			PollInterval:  idlePollInterval,
 		}},
 		Scheduler: &flywheel.SchedulerConfig{
-			DB:          db,
-			Client:      flywheel.NewClient(db),
-			Driver:      driver,
-			BackfillCap: backfillCap,
+			DB:     db,
+			Client: flywheel.NewClientWithOptions(db, flywheel.ClientOpts{Wakeups: wakeups}),
+			Driver: driver,
+			// Each daemon owns its store outright, so a restart takes the lease a
+			// crashed predecessor left behind instead of waiting for it to expire.
+			Election: flywheel.ElectionSole,
 		},
+		Wakeups: wakeups,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: build node: %w", cfg.Pkg, err)

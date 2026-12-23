@@ -352,7 +352,7 @@ func TestUpsertPeriodic_RejectsMalformedSlot(t *testing.T) {
 // --- Node wiring: end-to-end fire through the flywheel machinery -------------
 
 // rig is a workout flywheel runtime over an isolated Ledger and throwaway job DB:
-// the scheduler (BackfillCap 1) and a deterministic runner share one registry,
+// the scheduler and a deterministic runner share one registry,
 // and the fake deliverer captures the sends.
 type rig struct {
 	db     flywheel.Executor
@@ -374,7 +374,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
-		DB: db, Client: flywheel.NewClient(db), Driver: driver, BackfillCap: backfillCap,
+		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
@@ -391,7 +391,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 func TestRun_DailyPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 20, 12, 5)
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 19, 12, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 19, 12, 0)), r.db, flynode.Periodic{
 		Slug: slugDaily, Kind: kindDaily, Cron: "0 12 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -405,6 +405,20 @@ func TestRun_DailyPeriodicFiresAndDelivers(t *testing.T) {
 	require.Len(t, r.del.Sends, 1, "the workout slot delivers")
 	assert.Equal(t, engine.ChannelUser, r.del.Sends[0].Channel)
 	assert.Equal(t, "COMPOSED", r.del.Sends[0].Text)
+}
+
+// TestUpsertPeriodic_MissedDaysCatchUpOnce: a node down for days comes back to
+// one late slot, never one for every day it slept through.
+func TestUpsertPeriodic_MissedDaysCatchUpOnce(t *testing.T) {
+	wake := at(2026, 7, 24, 12, 5)
+	r := newRig(t, clock.NewFixedClock(wake))
+	require.NoError(t, upsertPeriodic(ctxAt(at(2026, 7, 19, 13, 0)), r.db, "12:00"))
+
+	n, err := r.sched.Tick(ctxAt(wake))
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "five missed slots catch up as one")
+	require.NoError(t, r.runner.RunUntilIdle(ctxAt(wake)))
+	assert.Len(t, r.del.Sends, 1)
 }
 
 // --- Run: production wiring --------------------------------------------------

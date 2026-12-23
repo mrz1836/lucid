@@ -63,6 +63,15 @@ standard library and these two needs a reason in a future ADR.
   untouched: the Ledger remains plain files; no observation, entry, or
   registry data ever lives only in the job database. Losing
   `flywheel.db` loses no truth; jobs re-enqueue from configuration.
+* **One scheduler per store.** Each daemon owns its job store outright, so
+  its scheduler runs in `go-flywheel`'s sole-election mode: a restart
+  leads immediately instead of waiting out the lease a crashed
+  predecessor left behind. Two daemons on one store is a misconfiguration,
+  and the newer one wins.
+* **Wake-ups, with a slow idle poll.** Within a daemon, enqueuing a due job
+  wakes the runner at once, so a send leaves on its mark without the runner
+  polling hard. The poll drops to every five seconds and stays only as the
+  safety net; a retry's backoff can end up to that much later.
 * **Scheduler mapping across surfaces (ADR-0003):** riding a chat
   harness, the harness's native scheduler drives the jobs, as the MVP
   docs specify; installed and standalone, `go-flywheel` is the

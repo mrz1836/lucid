@@ -55,13 +55,19 @@ func newSeamDB(t *testing.T) (flywheel.Executor, *sql.DB) {
 	return db, sqlDB
 }
 
+// seedActive declares a healthy daily periodic the way a daemon does.
+func seedActive(t *testing.T, db flywheel.Executor, slug string, seedAt time.Time) {
+	t.Helper()
+	require.NoError(t, DeclarePeriodic(ctxAt(seedAt), db, Periodic{
+		Slug: slug, Kind: slug, Cron: "0 6 * * *", Queue: reconcileQueue, Active: true,
+	}))
+}
+
 // seedParked declares a periodic and switches it off — the state repair exists
 // for: the definition survives, but nothing will ever fire it again.
 func seedParked(t *testing.T, db flywheel.Executor, slug string, seedAt time.Time) {
 	t.Helper()
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedAt), db, flywheel.PeriodicSpec{
-		Slug: slug, Kind: slug, Cron: "0 6 * * *", Queue: reconcileQueue, Active: true,
-	}))
+	seedActive(t, db, slug, seedAt)
 	require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedAt), db, slug, false))
 }
 
@@ -189,7 +195,7 @@ func TestReconcile_SlugNarrowsThePassToOneRow(t *testing.T) {
 // TestReconcile_NoFireResetsTheCursorForward covers the pass's second repair
 // mode. The default path leaves the stale cursor where it is, so the scheduler's
 // next tick backfills the bucket that was missed and the send goes out late;
-// NoFire instead re-declares the periodic from its own definition, so it resumes
+// NoFire instead moves the cursor past the missed bucket, so the periodic resumes
 // at its next scheduled occurrence and the missed one is skipped. That is the
 // difference between "deliver it late" and "let this one go" — the choice an
 // operator makes, and the only path that writes a new cursor.
@@ -219,7 +225,7 @@ func TestReconcile_NoFireResetsTheCursorForward(t *testing.T) {
 	got := viewOf(t, db, slug, now)
 	assert.True(t, got.Active, "the definition is armed again")
 	assert.Equal(t, entry.NextRun, got.NextRunAt, "the report states the cursor the store actually holds")
-	assert.Equal(t, "0 6 * * *", got.Cron, "re-declaring from the row's own view leaves the schedule untouched")
+	assert.Equal(t, "0 6 * * *", got.Cron, "moving the cursor leaves the schedule untouched")
 }
 
 // TestReconcileStore_RepairsAStoreOnDisk exercises the on-disk seam the CLI
@@ -308,6 +314,7 @@ func TestParked_InactiveOrStuckCursor(t *testing.T) {
 		{"active with a whole occurrence missed is stuck", flywheel.PeriodicView{Active: true, NextRunAt: now.Add(-25 * time.Hour)}, true},
 		{"active and merely due is not parked", flywheel.PeriodicView{Active: true, NextRunAt: now.Add(-30 * time.Minute)}, false},
 		{"active and just inside the grace is not parked", flywheel.PeriodicView{Active: true, NextRunAt: now.Add(-StaleCursorGrace + time.Minute)}, false},
+		{"active but paused is parked", flywheel.PeriodicView{Active: true, Paused: true, NextRunAt: now.Add(6 * time.Hour)}, true},
 		{"active and ahead is not parked", flywheel.PeriodicView{Active: true, NextRunAt: now.Add(6 * time.Hour)}, false},
 	}
 	for _, tc := range cases {

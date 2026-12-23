@@ -32,7 +32,8 @@ import (
 
 // Job runtime identifiers. The queue is shared by every periodic; the kinds
 // name the workers; the slugs are the stable periodic identities that
-// UpsertPeriodic reconciles by, so restarting the daemon never duplicates them.
+// [flynode.DeclarePeriodic] reconciles by, so restarting the daemon never
+// duplicates them.
 const (
 	queueName        = "lucid"
 	kindBell         = "lucid_bell"
@@ -41,11 +42,6 @@ const (
 	slugBell         = "lucid-bell"
 	slugBellFallback = "lucid-bell-fallback"
 	slugTripwire     = "lucid-tripwire"
-
-	// backfillCap is the bounded missed-fire catch-up the flynode boot spine
-	// applies (a single most-recent bucket, ADR-0004). It is mirrored here only
-	// so the in-process test rig builds its scheduler with the same cap.
-	backfillCap = 1
 
 	// envSchedulerDB overrides the job-DB path when --db is not passed. The
 	// flywheel.db is disposable scheduler machinery, not Ledger truth, so it
@@ -275,7 +271,7 @@ func buildRegistry(sc *scheduler.Scheduler, clk clock.Clock, store *storage.Adap
 // the window the bell is reconciled inactive (so a previously-active bell is
 // turned off cleanly) and the backstop is armed to catch a companion that never
 // delivers; when it does not, the bell fires as it always has and the backstop
-// stands down. Reconciling both flags on every boot is what makes the toggle
+// stands down. Declaring both flags on every boot is what makes the toggle
 // survive a restart in either direction.
 func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.Adapter, suppressBell bool) error {
 	chain, err := store.ReadChainConfig()
@@ -299,34 +295,20 @@ func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.A
 	if err != nil {
 		return err
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
-		Slug: slugBell, Kind: kindBell, Cron: bellCron, Queue: queueName, Active: true,
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
+		Slug: slugBell, Kind: kindBell, Cron: bellCron, Queue: queueName, Active: !suppressBell,
 	}); err != nil {
 		return fmt.Errorf("schedrun: upsert bell periodic: %w", err)
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
-		Slug: slugBellFallback, Kind: kindBellFallback, Cron: fallbackCron, Queue: queueName, Active: true,
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
+		Slug: slugBellFallback, Kind: kindBellFallback, Cron: fallbackCron, Queue: queueName, Active: suppressBell,
 	}); err != nil {
 		return fmt.Errorf("schedrun: upsert bell fallback periodic: %w", err)
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: tripwireCron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("schedrun: upsert tripwire periodic: %w", err)
-	}
-	// The two evening flags are set explicitly rather than through the upserts
-	// above, because an Active:false upsert cannot express "off": a false Active
-	// on a fresh insert is overridden by the periodic row's default-true column,
-	// whereas SetPeriodicActive updates the flag unconditionally. The upserts
-	// therefore declare the schedule and these two calls declare who owns the
-	// window.
-	if suppressBell {
-		if err := flywheel.SetPeriodicActive(ctx, db, slugBell, false); err != nil {
-			return fmt.Errorf("schedrun: deactivate bell periodic: %w", err)
-		}
-	}
-	if err := flywheel.SetPeriodicActive(ctx, db, slugBellFallback, suppressBell); err != nil {
-		return fmt.Errorf("schedrun: reconcile bell fallback periodic: %w", err)
 	}
 	return nil
 }

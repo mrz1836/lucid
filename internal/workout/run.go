@@ -39,11 +39,6 @@ const (
 	kindDaily = "lucid_workout_daily"
 	slugDaily = "lucid-workout-daily"
 
-	// backfillCap is the bounded missed-fire catch-up the flynode boot spine
-	// applies (a single most-recent bucket). It is mirrored here only so the
-	// in-process test rig builds its scheduler with the same cap the daemon runs.
-	backfillCap = 1
-
 	// envWorkoutDB overrides the job-DB path when --db is not passed. Like the
 	// Engine's flywheel.db and the companion's companion.db it is disposable
 	// machinery, not Ledger truth, so it lives outside ~/.lucid by default.
@@ -434,7 +429,7 @@ func upsertPeriodic(ctx context.Context, db flywheel.Executor, slot string) erro
 	if err != nil {
 		return err
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugDaily, Kind: kindDaily, Cron: cron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("workout: upsert daily periodic: %w", err)

@@ -538,7 +538,7 @@ func TestUpsertPeriodics_RejectsMalformedClockMark(t *testing.T) {
 // --- Node wiring: end-to-end fire through the flywheel machinery -------------
 
 // rig is a companion flywheel runtime over an isolated Ledger and throwaway job
-// DB: the scheduler (BackfillCap 1) and a deterministic runner share one
+// DB: the scheduler and a deterministic runner share one
 // registry, and the fake deliverer captures the sends.
 type rig struct {
 	db     flywheel.Executor
@@ -560,7 +560,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
-		DB: db, Client: flywheel.NewClient(db), Driver: driver, BackfillCap: backfillCap,
+		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
@@ -577,7 +577,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 func TestRun_MorningPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 6, 5)
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flynode.Periodic{
 		Slug: slugMorning, Kind: kindMorning, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -598,7 +598,7 @@ func TestRun_MorningPeriodicFiresAndDelivers(t *testing.T) {
 func TestRun_NightPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 19, 5)
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flynode.Periodic{
 		Slug: slugNight, Kind: kindNight, Cron: "0 19 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -618,7 +618,7 @@ func TestRun_NightPeriodicFiresAndDelivers(t *testing.T) {
 func TestRun_MorningBackstopPeriodicFiresAndDelivers(t *testing.T) {
 	workerNow := at(2026, 7, 6, 7, 5)
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 5, 12, 0)), r.db, flynode.Periodic{
 		Slug: slugMorningBackstop, Kind: kindMorningBackstop, Cron: "0 7 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -631,6 +631,19 @@ func TestRun_MorningBackstopPeriodicFiresAndDelivers(t *testing.T) {
 	require.Len(t, r.del.Sends, 1, "the morning backstop delivers the real card")
 	assert.Equal(t, engine.ChannelUser, r.del.Sends[0].Channel)
 	assert.Equal(t, backstopNote+"\n\nCOMPOSED", r.del.Sends[0].Text)
+}
+
+// TestUpsertPeriodics_MissedDaysCatchUpOnce: a node down for days comes back to
+// one late fire of each of its three periodics, never a replay of every window
+// it slept through.
+func TestUpsertPeriodics_MissedDaysCatchUpOnce(t *testing.T) {
+	wake := at(2026, 7, 9, 21, 0)
+	r := newRig(t, clock.NewFixedClock(wake))
+	require.NoError(t, upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store))
+
+	n, err := r.sched.Tick(ctxAt(wake))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n, "one fire each for the morning, its backstop, and the night")
 }
 
 // --- Run: production wiring --------------------------------------------------

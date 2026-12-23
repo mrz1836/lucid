@@ -154,8 +154,8 @@ func newSchedulerReconcileCmd() *cobra.Command {
 		Use:   "reconcile",
 		Short: "Re-arm a parked scheduled send (the sanctioned repair)",
 		Long: `reconcile re-arms a parked periodic: one the configuration says
-should be running, while the job store has it inactive or its next run stuck in
-the past so the due scan never reaches it again.
+should be running, while the job store has it inactive, paused, or its next run
+stuck in the past so the due scan never reaches it again.
 
 The pass covers both disposable job stores — the Engine's and the companion's —
 the same two ` + "`scheduler status`" + ` inspects, so the pair is whole: status
@@ -168,7 +168,7 @@ companion is enabled — so the pass never fights a deliberate setting: a bell
 suppressed because the companion owns the evening send is left suppressed.
 Re-arming leaves the stale cursor in place, so the occurrence that was missed is
 delivered late rather than never; --no-fire skips it and resumes at the next
-scheduled one.
+scheduled one, as releasing a paused send always does.
 
 --db still means the Engine store alone, so no existing invocation changes
 behavior. With the companion disabled its store is skipped; with the companion

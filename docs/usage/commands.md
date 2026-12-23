@@ -2458,7 +2458,8 @@ the Engine alongside the daily [companion](companion.md) when configured. When
 `contact_weekly` is enabled, the [contact check-in](contact.md) node runs beside
 them too, posting the Monday who's-due list — a fixed, model-free template — to
 the user channel only. The jobs are durable: a daemon killed mid-evening still fires the missed
-tripwire on its next supervised start (bounded missed-fire catch-up). The
+tripwire on its next supervised start. Catch-up is bounded per periodic: however
+many occurrences were missed, only the most recent one fires. The
 path is deterministic and agent-free — no LLM, ever. It is meant to run
 under `hush supervise` as a launchd sibling of the harness gateway,
 posting via a Discord bot whose token and target channel IDs are read
@@ -2512,14 +2513,20 @@ through `contacts/weekly_receipt.json` (see
 
 **Startup self-heal.** After seeding, the daemon runs the same reconcile pass
 that [`scheduler reconcile`](#scheduler-reconcile) exposes: any periodic that is
-*intended active* but found parked — inactive, or with its next run stuck in the
-past — is re-armed on the spot, and the missed occurrence fires. It is a no-op on
+*intended active* but found parked — inactive, paused, or with its next run stuck
+in the past — is re-armed on the spot, and the missed occurrence fires (a paused
+one resumes at its next occurrence instead). It is a no-op on
 a healthy store, and it never re-arms a periodic that is *intended inactive*
 (a companion-suppressed bell stays suppressed). A transient outage can therefore
 cost at most one restart, not a silently dead send. The companion node runs that
 same pass over its own store on every boot, so a parked companion send self-heals
 on a restart exactly as an Engine one does — seeding declares the schedule,
 the pass repairs it, and the two are not the same job.
+
+**One daemon per job store.** Each node is the only scheduler on its store, so a
+restarted daemon takes over at once, even after a crash that never released the
+dead process's lease. Do not point two running daemons at the same store: the
+newer one deposes the older.
 
 ```sh
 lucid scheduler run
@@ -2630,13 +2637,19 @@ one **verdict** and exits on it. Run it before the morning (`06:00`) and night
 did.
 
 **Every fault it reports names its remedy.** A periodic that is *intended active*
-but found parked — inactive, or with its next run stuck in the past — is reported
+but found parked — inactive, paused, or with its next run stuck in the past — is reported
 as an error line naming the slug **and the exact command that repairs it**
 (`lucid scheduler reconcile --slug <slug>`), so the report is actionable without a
 second lookup. The inverse reads just as plainly: a bell suppressed because the
 companion owns the evening send is shown as *suppressed by companion (intended)*
 and is **OK**, never a fault — an intended-inactive periodic is a healthy state,
-not a parked one.
+not a parked one. A paused periodic never fires, so it is shown as inactive.
+
+**After an upgrade, restart the daemon first.** `status` never migrates a job
+store, and a new `lucid` can need columns an older one did not create. Until the
+daemon restarts, the report says *schema is behind this lucid — restart the
+scheduler daemon to migrate it* for that store, and exits `error`. A leftover
+companion store while the companion is disabled is noted but is not a fault.
 
 | Flag | Effect |
 |------|--------|
@@ -2784,12 +2797,13 @@ verdict is the most severe check — `error` beats `warn` beats `ok`, and an
 |-----------|---------|
 | Companion disabled | `warn` |
 | Engine or (required) companion job store missing / unreadable | `error` |
+| Engine or (required) companion job store older than this binary | `error` — the line says to restart the scheduler daemon |
 | Companion enabled but a configured prompt file is missing | `error` |
 | A required periodic inactive or missing while the companion is enabled | `error` |
-| An intended-active periodic parked (inactive, or next run stuck in the past) | `error` — the line names `lucid scheduler reconcile` |
+| An intended-active periodic parked (inactive, paused, or next run stuck in the past) | `error` — the line names `lucid scheduler reconcile` |
 | Engine bell inactive while the companion owns the night send | not a fault (*suppressed by companion (intended)*) |
 | Evening backstop (`lucid-bell-fallback`) inactive while the companion owns the night send | `error` |
-| A companion periodic (`lucid-companion-morning`, `lucid-companion-night`, `lucid-companion-morning-backstop`) parked — inactive, or its next run stuck a full day behind | `error` — the line names `lucid scheduler reconcile` |
+| A companion periodic (`lucid-companion-morning`, `lucid-companion-night`, `lucid-companion-morning-backstop`) parked — inactive, paused, or its next run stuck a full day behind | `error` — the line names `lucid scheduler reconcile` |
 | Latest companion receipt present but unverified | `warn` |
 | Most-recent already-elapsed window has no receipt, or only a stale one | `error` |
 | A recent compose fallback (a delivered but degraded scheduled send) | informational, never lowers the verdict |
@@ -2819,8 +2833,8 @@ lucid scheduler reconcile [--slug <slug>] [--no-fire] [--db <path>] [--companion
 
 Re-arm a **parked** scheduled send. A periodic is parked when it is *intended
 active* — the configuration says this send should be running — but the job store
-says otherwise: the periodic is inactive, or its next run is stuck in the past so
-the due scan never reaches it again. That is the state a transient delivery
+says otherwise: the periodic is inactive, it is paused, or its next run is stuck
+in the past so the due scan never reaches it again. That is the state a transient delivery
 outage used to be able to leave behind, and it is silent: nothing is broken, a
 send simply never comes again. `reconcile` is the sanctioned repair, through the
 binary, so the durable job store is never hand-edited
@@ -2871,7 +2885,10 @@ poll is never mistaken for a broken one.
 
 **The missed occurrence fires.** Re-arming leaves the stale cursor in place, so
 the next tick delivers the send that was missed — late, but delivered. Pass
-`--no-fire` to skip it and resume from the next scheduled occurrence instead.
+`--no-fire` to skip it and resume from the next scheduled occurrence instead. The
+periodic is moved in place, so its history is kept. A **paused** periodic always
+resumes at its next scheduled occurrence, with or without the flag: what a pause
+held back is never sent.
 
 | Flag | Effect |
 |------|--------|

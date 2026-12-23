@@ -246,6 +246,50 @@ func TestSchedulerStatus_ParkedPeriodic_NamesRemedy(t *testing.T) {
 		"the suppressed bell is legible as intended, not as a fault")
 }
 
+// TestSchedulerStatus_OutdatedStore_NamesTheRestart: after an upgrade and before
+// the daemon restarts, the report says what to do instead of printing a
+// missing-column error, and exits 2.
+func TestSchedulerStatus_OutdatedStore_NamesTheRestart(t *testing.T) {
+	home, schedulerDB, companionDB := seedScheduler(t, true, "PROMPT BODY")
+	seedHealthyDBs(t, home, schedulerDB, companionDB)
+	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
+	lucidtest.RewindJobStore(t, db)
+	require.NoError(t, sqlDB.Close())
+	withClock(t, statusMorning())
+	withHostProbe(t, unknownHost()...)
+
+	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status")
+	require.Error(t, err)
+	assert.Equal(t, 2, exitCodeForError(err))
+	assert.Contains(t, out, "engine job store at "+schedulerDB+": schema is behind this lucid — restart the scheduler daemon to migrate it")
+	assert.NotContains(t, out, "no such column")
+}
+
+// TestSchedulerStatus_PausedPeriodic_IsReportedThenRepaired drives the documented
+// pair over a paused send: status faults it and names the command, reconcile
+// releases it, and status is healthy again.
+func TestSchedulerStatus_PausedPeriodic_IsReportedThenRepaired(t *testing.T) {
+	home, schedulerDB, companionDB := seedScheduler(t, true, "PROMPT BODY")
+	seedHealthyDBs(t, home, schedulerDB, companionDB)
+	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
+	require.NoError(t, flywheel.PausePeriodic(context.Background(), db, schedstatus.SlugTripwire))
+	require.NoError(t, sqlDB.Close())
+	withClock(t, statusMorning())
+	withHostProbe(t, unknownHost()...)
+
+	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status")
+	require.Error(t, err)
+	assert.Contains(t, out, "lucid scheduler reconcile --slug "+schedstatus.SlugTripwire)
+
+	out, _, err = runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "reconcile", "--slug", schedstatus.SlugTripwire)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Re-armed: 1")
+	assert.NotContains(t, out, "the missed occurrence fires")
+
+	_, _, err = runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status")
+	require.NoError(t, err, "the repaired store reads healthy")
+}
+
 // TestSchedulerStatus_CompanionDisabled_Warn: a disabled companion with healthy
 // engine is a warn (configured but delivery is off) — exit 1, not a hard error
 // (AC-4).

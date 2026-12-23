@@ -79,6 +79,10 @@ const fallbackScanLimit = 50
 // directory: it is never opened as a database.
 var errDirectoryNotDB = errors.New("path is a directory, not a database file")
 
+// errSchemaBehind is the scan failure for a job store this binary's reads do not
+// fit yet.
+var errSchemaBehind = errors.New(schemaBehind)
+
 // GatherParams carries everything the impure gather step needs: the booted config
 // (the companion/provider block), the Ledger store (chain marks + receipts), the
 // two resolved disposable job-DB paths this report fully inspects, the workout
@@ -222,7 +226,8 @@ func gatherReceipt(store *storage.Adapter, window string) ReceiptStatus {
 // GatherDB opens a disposable job DB read-only and reads its periodics and recent
 // failures. It never creates a missing file: a path that does not exist yields
 // Missing:true (the scheduler has not run), and an unopenable/unreadable file (not
-// a database, or a locked/corrupt one) yields Err (malformed). Both degrade
+// a database, or a locked/corrupt one) yields Err (malformed). A store an older
+// binary created and no daemon has migrated yet yields Outdated. All three degrade
 // cleanly — the read-only report never panics on a never-run or corrupt DB (AC-6).
 func GatherDB(ctx context.Context, path string) DBInput {
 	in := DBInput{Path: path}
@@ -248,6 +253,19 @@ func GatherDB(ctx context.Context, path string) DBInput {
 	defer closeDB(sqlDB)
 	db := flywheel.WrapSQL(sqlDB)
 
+	// The schema is checked first: a store this binary has not migrated yet lacks
+	// columns the reads below name, and "restart the daemon" helps where a raw
+	// missing-column error does not.
+	drift, err := flywheel.InspectSchema(ctx, db)
+	if err != nil {
+		in.Err = err.Error()
+		return in
+	}
+	if len(drift) > 0 {
+		in.Outdated = true
+		return in
+	}
+
 	views, err := flywheel.ListPeriodics(ctx, db)
 	if err != nil {
 		in.Err = err.Error()
@@ -264,12 +282,13 @@ func GatherDB(ctx context.Context, path string) DBInput {
 }
 
 // periodicStatuses projects the flywheel read views into the report's periodic
-// rows, carrying the optional next-run / last-enqueue timestamps only when set.
+// rows. A paused periodic never fires, so it is reported inactive, which is the
+// state the fault line and its repair command are written for. Each row carries the optional next-run / last-enqueue timestamps only when set.
 func periodicStatuses(views []flywheel.PeriodicView) []PeriodicStatus {
 	out := make([]PeriodicStatus, 0, len(views))
 	for i := range views {
 		v := views[i]
-		ps := PeriodicStatus{Slug: v.Slug, Cron: v.Cron, Active: v.Active, Present: true}
+		ps := PeriodicStatus{Slug: v.Slug, Cron: v.Cron, Active: flynode.Running(v), Present: true}
 		if !v.NextRunAt.IsZero() {
 			ps.NextRun = v.NextRunAt
 		}
@@ -400,11 +419,23 @@ func scanFallbackStore(ctx context.Context, since time.Time, s FallbackStore) ([
 	for _, kind := range s.Kinds {
 		found, kerr := scanFallbackKind(ctx, db, s.Name, kind, since)
 		if kerr != nil {
-			return nil, kerr
+			return nil, explainScanError(ctx, db, kerr)
 		}
 		entries = append(entries, found...)
 	}
 	return entries, nil
+}
+
+// explainScanError replaces a failed job listing's error with the restart advice
+// when the store's schema is behind this binary. It is asked only once a listing
+// has failed: a store that is behind elsewhere (an older job_periodics, say) can
+// still list its jobs, and its fallbacks are worth reporting.
+func explainScanError(ctx context.Context, db flywheel.Executor, err error) error {
+	drift, ierr := flywheel.InspectSchema(ctx, db)
+	if ierr != nil || len(drift) == 0 {
+		return err
+	}
+	return errSchemaBehind
 }
 
 // scanFallbackKind lists one kind's succeeded jobs finalized at or after since
