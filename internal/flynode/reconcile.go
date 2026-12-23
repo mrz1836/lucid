@@ -32,11 +32,6 @@ const StaleCursorGrace = 24 * time.Hour
 // while every caller shares one sentinel to match on.
 var ErrJobStoreMissing = errors.New("job store not found")
 
-// errCannotBegin reports a store handed to the cursor reset that cannot begin
-// the transaction the reset's delete and re-declare share: an executor over a
-// transaction rather than over the store's pool.
-var errCannotBegin = errors.New("job store cannot begin a transaction")
-
 // IntendedActive answers whether a slug *should* be running, derived from
 // configuration and never guessed from the job store, plus whether the slug is
 // one the caller owns at all.
@@ -67,7 +62,7 @@ type ReconcileOptions struct {
 	Intended IntendedActive
 
 	// NoFire re-arms without delivering the missed occurrence: the cursor is
-	// reset forward so the next send is the next scheduled one. The default
+	// moved forward so the next send is the next scheduled one. The default
 	// leaves the stale cursor in place, so the missed send goes out late.
 	NoFire bool
 
@@ -95,7 +90,8 @@ func (o ReconcileOptions) intended(slug string) (want, known bool) {
 }
 
 // ReconciledPeriodic records one re-armed periodic: what it was, when it next
-// runs now, and whether the occurrence it missed is still coming.
+// runs now, and whether the occurrence it missed is still coming. WasActive is
+// false for a paused periodic as well as an inactive one: neither would fire.
 type ReconciledPeriodic struct {
 	Slug        string    `json:"slug"`
 	WasActive   bool      `json:"was_active"`
@@ -115,7 +111,7 @@ type ReconcileReport struct {
 //
 // A periodic is parked when the configuration says it should be running (the
 // caller's intended-active guard) but the job store says otherwise: it is
-// inactive, or its cursor is frozen far enough in the past that no tick is
+// inactive, it is paused, or its cursor is frozen far enough in the past that no tick is
 // advancing it. That is the silent failure this pass exists for — nothing is
 // broken, a scheduled send simply never comes again — and it is why repair goes
 // through the binary rather than a hand edit of the durable store
@@ -187,113 +183,55 @@ func ReconcileStore(ctx context.Context, dbPath string, opts ReconcileOptions) (
 }
 
 // Parked reports whether an intended-active periodic is in the state repair
-// exists for: switched off, or with a cursor stuck far enough in the past that
+// exists for: not [Running], or with a cursor stuck far enough in the past that
 // no tick is moving it (see [StaleCursorGrace]).
-//
-// It is exported so a status surface can name the same fault the repair lever
-// fixes, rather than growing a second, subtly different notion of "parked".
 func Parked(v flywheel.PeriodicView, now time.Time) bool {
-	if !v.Active {
+	if !Running(v) {
 		return true
 	}
 	return v.NextRunAt.Before(now.Add(-StaleCursorGrace))
 }
 
+// Running reports whether the scheduler fires v when it comes due: it is active
+// and not paused. The job store keeps those as two switches, and seeding a
+// periodic only ever writes the first, so a pause outlives every restart until
+// something releases it.
+//
+// It is exported so the status surface judges a periodic by the same rule the
+// repair lever does, rather than growing a second notion of "off".
+func Running(v flywheel.PeriodicView) bool {
+	return v.Active && !v.Paused
+}
+
 // rearm re-arms one parked periodic and describes the result.
 //
 // The default path only flips the active flag: the stale cursor stays, so the
-// scheduler's next tick backfills the bucket that was missed and the send goes
-// out late rather than never. NoFire instead resets the cursor forward, so the
-// periodic resumes at its next scheduled occurrence and the missed one is
-// skipped.
+// scheduler's next tick fires the bucket that was missed and the send goes out
+// late rather than never. NoFire instead moves the cursor to the next scheduled
+// occurrence, and so does releasing a pause: what a pause held back was held on
+// purpose.
+//
+// The cursor moves before the periodic is switched back on, so a daemon ticking
+// on the same store in between cannot fire the occurrence being skipped.
 func rearm(ctx context.Context, db flywheel.Executor, v flywheel.PeriodicView, now time.Time, opts ReconcileOptions) (ReconciledPeriodic, error) {
-	entry := ReconciledPeriodic{Slug: v.Slug, WasActive: v.Active}
-	if opts.NoFire {
-		next, err := resetCursor(ctx, db, v, opts.pkg())
+	entry := ReconciledPeriodic{Slug: v.Slug, WasActive: Running(v), NextRun: v.NextRunAt}
+	if opts.NoFire || v.Paused {
+		next, err := flywheel.SkipMissedFires(ctx, db, v.Slug)
 		if err != nil {
-			return ReconciledPeriodic{}, err
+			return ReconciledPeriodic{}, fmt.Errorf("%s: skip missed fires of periodic %q: %w", opts.pkg(), v.Slug, err)
 		}
 		entry.NextRun = next
-		return entry, nil
+	}
+	if v.Paused {
+		if err := flywheel.ResumePeriodic(ctx, db, v.Slug); err != nil {
+			return ReconciledPeriodic{}, fmt.Errorf("%s: resume periodic %q: %w", opts.pkg(), v.Slug, err)
+		}
 	}
 	if err := flywheel.SetPeriodicActive(ctx, db, v.Slug, true); err != nil {
 		return ReconciledPeriodic{}, fmt.Errorf("%s: re-arm periodic %q: %w", opts.pkg(), v.Slug, err)
 	}
-	entry.NextRun = v.NextRunAt
-	entry.FiresMissed = !v.NextRunAt.After(now)
+	entry.FiresMissed = !entry.NextRun.After(now)
 	return entry, nil
-}
-
-// resetCursor re-arms a periodic at its next future occurrence, skipping the
-// bucket it missed, and returns that new cursor.
-//
-// There is no "advance the cursor" writer upstream, so the row is deleted and
-// re-declared from its own current definition — same slug, same kind, same
-// queue, same schedule — which seeds a fresh next run ahead of now. The pair
-// runs in one transaction so a failure can never leave the schedule deleted, and
-// re-declaring from the row's own view is what keeps the cron expression
-// untouched. It is safe for exactly the periodics a caller's guard owns: every
-// one of them carries the empty args payload, which is what a re-declared spec
-// restores.
-func resetCursor(ctx context.Context, db flywheel.Executor, v flywheel.PeriodicView, pkg string) (time.Time, error) {
-	spec := flywheel.PeriodicSpec{Slug: v.Slug, Kind: v.Kind, Queue: v.Queue, Cron: v.Cron, Active: true}
-	if v.IntervalSeconds > 0 {
-		spec.Cron = ""
-		spec.Every = time.Duration(v.IntervalSeconds) * time.Second
-	}
-	if err := inTx(ctx, db, func(tx flywheel.Executor) error {
-		if err := flywheel.DeletePeriodic(ctx, tx, v.Slug); err != nil && !errors.Is(err, flywheel.ErrPeriodicNotFound) {
-			return err
-		}
-		return flywheel.UpsertPeriodic(ctx, tx, spec)
-	}); err != nil {
-		return time.Time{}, fmt.Errorf("%s: reset periodic %q cursor: %w", pkg, v.Slug, err)
-	}
-
-	// Read the seeded cursor back rather than recomputing it, so the report
-	// states what the store actually holds.
-	next, err := nextRunOf(ctx, db, v.Slug, pkg)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return next, nil
-}
-
-// inTx runs fn in a transaction begun on db and hands fn an executor on it:
-// the transaction commits when fn returns nil and rolls back when fn returns an
-// error or panics. db must be a job store's pool, as every caller's is; one that
-// cannot begin a transaction, such as an executor over a transaction already
-// open, is refused with [errCannotBegin] before anything runs.
-func inTx(ctx context.Context, db flywheel.Executor, fn func(tx flywheel.Executor) error) error {
-	pool, ok := db.(flywheel.Beginner)
-	if !ok {
-		return errCannotBegin
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	// A rollback after the commit changes nothing; before it, it undoes fn's
-	// writes, even when ctx was canceled part-way.
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err = fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// nextRunOf reads one periodic's current cursor back out of the store.
-func nextRunOf(ctx context.Context, db flywheel.Executor, slug, pkg string) (time.Time, error) {
-	views, err := flywheel.ListPeriodics(ctx, db)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%s: list periodics: %w", pkg, err)
-	}
-	for _, v := range views {
-		if v.Slug == slug {
-			return v.NextRunAt, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("%s: periodic %q missing after re-arm", pkg, slug)
 }
 
 // readWriteDSN builds the read-write file: DSN for path, percent-encoding it so

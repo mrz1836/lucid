@@ -1,7 +1,6 @@
 package flynode
 
 import (
-	"context"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -33,7 +32,7 @@ func seededStorePath(t *testing.T, slug string, seedAt time.Time) string {
 
 // queryOnlyDB reopens an existing job store with writes disabled at the
 // connection level (PRAGMA query_only), so a SELECT (ListPeriodics) still
-// succeeds while any write (SetPeriodicActive, the reset transaction) fails.
+// succeeds while any write (SetPeriodicActive, SkipMissedFires, ResumePeriodic) fails.
 // That isolates the re-arm write failures without corrupting the store or
 // depending on file-mode behavior that is a no-op as root.
 func queryOnlyDB(t *testing.T, path string) flywheel.Executor {
@@ -75,10 +74,10 @@ func TestReconcile_RearmWriteError_IsPropagated(t *testing.T) {
 	assert.Contains(t, err.Error(), "seam: re-arm periodic")
 }
 
-// TestReconcile_NoFireResetError_IsPropagated: the NoFire re-arm rewrites the
-// cursor inside a transaction; a store that rejects the write surfaces the
-// tagged reset error rather than half-applying it.
-func TestReconcile_NoFireResetError_IsPropagated(t *testing.T) {
+// TestReconcile_NoFireSkipError_IsPropagated: the NoFire re-arm moves the cursor
+// first; a store that rejects the write surfaces the tagged error, and the
+// periodic is left switched off rather than armed with its stale cursor.
+func TestReconcile_NoFireSkipError_IsPropagated(t *testing.T) {
 	t.Parallel()
 	now := reconcileNow()
 	path := seededStorePath(t, "seam-periodic", now.Add(-24*time.Hour))
@@ -86,12 +85,11 @@ func TestReconcile_NoFireResetError_IsPropagated(t *testing.T) {
 
 	_, err := Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: alwaysActive, NoFire: true})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "seam: reset periodic")
+	assert.Contains(t, err.Error(), "seam: skip missed fires of periodic")
 }
 
 // TestReconcile_NoFireResetsAnIntervalPeriodic covers the interval arm of the
-// cursor reset: an every-N periodic is re-declared from its own interval (not a
-// cron) and resumes at a future occurrence, the missed one skipped.
+// skip: an every-N periodic keeps its own interval (not a cron) and resumes at a future occurrence, the missed one skipped.
 func TestReconcile_NoFireResetsAnIntervalPeriodic(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-interval"
@@ -111,53 +109,87 @@ func TestReconcile_NoFireResetsAnIntervalPeriodic(t *testing.T) {
 	assert.True(t, activeOf(t, db, slug, now), "the interval periodic is armed again")
 }
 
-// TestNextRunOf_MissingSlugAfterRearm: the cursor read-back names the package
-// and the slug when the periodic it expects is not in the store — the "missing
-// after re-arm" invariant a corrupted store would otherwise hide.
-func TestNextRunOf_MissingSlugAfterRearm(t *testing.T) {
-	t.Parallel()
-	now := reconcileNow()
-	db, _ := newSeamDB(t)
-	seedParked(t, db, "present", now.Add(-24*time.Hour))
-
-	_, err := nextRunOf(ctxAt(now), db, "absent", "seam")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `seam: periodic "absent" missing after re-arm`)
-}
-
-// TestNextRunOf_ListError_IsTagged: a store that cannot be listed surfaces the
-// tagged list error from the cursor read-back too, not only from the top-level
-// scan.
-func TestNextRunOf_ListError_IsTagged(t *testing.T) {
-	t.Parallel()
-	now := reconcileNow()
-	db, sqlDB := newSeamDB(t)
-	_ = sqlDB.Close()
-
-	_, err := nextRunOf(ctxAt(now), db, "any", "seam")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "seam: list periodics")
-}
-
-// TestReconcile_NoFireResetNeedsThePool: the cursor reset runs its delete and
-// re-declare in a transaction of its own, which only the store's pool can begin.
-// Handed an executor over a transaction already open, the pass refuses before
-// writing anything, so a half-applied reset can never land inside someone
-// else's transaction.
-func TestReconcile_NoFireResetNeedsThePool(t *testing.T) {
+// TestReconcile_ResumeError_IsPropagated: a pause that cannot be released (here,
+// its cursor is already ahead, so the skip writes nothing and the release is the
+// first write) surfaces the tagged error rather than a repair that never happened.
+func TestReconcile_ResumeError_IsPropagated(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-periodic"
 	now := reconcileNow()
-	db, sqlDB := newSeamDB(t)
-	seedParked(t, db, slug, now.Add(-24*time.Hour))
+	path := filepath.Join(t.TempDir(), "job.db")
+	seed, seedSQL := openTestStore(t, path)
+	require.NoError(t, MigrateJobStore(seed))
+	seedActive(t, seed, slug, now)
+	require.NoError(t, flywheel.PausePeriodic(ctxAt(now), seed, slug))
+	require.NoError(t, seedSQL.Close())
 
-	tx, err := sqlDB.BeginTx(context.Background(), nil)
+	_, err := Reconcile(ctxAt(now), queryOnlyDB(t, path), ReconcileOptions{Pkg: "seam", Intended: alwaysActive})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "seam: resume periodic")
+}
+
+// TestReconcile_PausedPeriodicResumesAtItsNextOccurrence: a paused periodic never
+// fires however active its declaration says it is, so repair releases it. What the
+// pause held back is not sent, with or without NoFire, and a definition that was
+// switched off as well comes back armed.
+func TestReconcile_PausedPeriodicResumesAtItsNextOccurrence(t *testing.T) {
+	t.Parallel()
+	const slug = "seam-periodic"
+	cases := []struct {
+		name             string
+		noFire, inactive bool
+	}{
+		{name: "paused"},
+		{name: "paused, with NoFire", noFire: true},
+		{name: "paused and switched off", inactive: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := reconcileNow()
+			seedAt := now.Add(-72 * time.Hour)
+			db, _ := newSeamDB(t)
+			seedActive(t, db, slug, seedAt)
+			require.NoError(t, flywheel.PausePeriodic(ctxAt(seedAt), db, slug))
+			if tc.inactive {
+				require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedAt), db, slug, false))
+			}
+
+			report, err := Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: alwaysActive, NoFire: tc.noFire})
+			require.NoError(t, err)
+			require.Len(t, report.Reconciled, 1)
+			entry := report.Reconciled[0]
+			assert.False(t, entry.WasActive, "a paused periodic was not running")
+			assert.False(t, entry.FiresMissed, "what a pause held back is not sent")
+
+			got := viewOf(t, db, slug, now)
+			assert.True(t, Running(got), "it is active and no longer paused")
+			assert.True(t, got.NextRunAt.After(now), "it resumes at a future occurrence")
+			assert.Equal(t, entry.NextRun, got.NextRunAt)
+		})
+	}
+}
+
+// TestReconcile_NoFireKeepsHistoryAndDefinition: skipping the missed occurrence
+// moves the row's cursor in place, so what the periodic already fired, and the
+// policy it was declared with, survive the repair.
+func TestReconcile_NoFireKeepsHistoryAndDefinition(t *testing.T) {
+	t.Parallel()
+	const slug = "seam-periodic"
+	now := reconcileNow()
+	seedAt := now.Add(-72 * time.Hour)
+	db, _ := newSeamDB(t)
+	seedActive(t, db, slug, seedAt)
+	jobID, err := flywheel.TriggerPeriodic(ctxAt(seedAt), flywheel.NewClient(db), slug)
 	require.NoError(t, err)
-	inTxStore := flywheel.WrapSQL(tx, flywheel.WithDialect(flywheel.DialectSQLite))
-	_, err = Reconcile(ctxAt(now), inTxStore, ReconcileOptions{Pkg: "seam", Intended: alwaysActive, NoFire: true})
-	require.ErrorIs(t, err, errCannotBegin)
-	assert.Contains(t, err.Error(), "seam: reset periodic")
-	require.NoError(t, tx.Rollback())
+	require.NoError(t, flywheel.SetPeriodicActive(ctxAt(seedAt), db, slug, false))
 
-	assert.False(t, activeOf(t, db, slug, now), "the refused reset wrote nothing")
+	_, err = Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: alwaysActive, NoFire: true})
+	require.NoError(t, err)
+
+	fires, err := flywheel.PeriodicHistory(ctxAt(now), db, slug)
+	require.NoError(t, err)
+	require.Len(t, fires, 1, "the repair keeps the periodic's history")
+	assert.Equal(t, jobID, fires[0].JobID)
+	assert.Equal(t, flywheel.CatchUpLatest, viewOf(t, db, slug, now).CatchUp, "and its catch-up policy")
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mrz1836/lucid/internal/engine"
+	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/notify"
 	"github.com/mrz1836/lucid/internal/scheduler"
@@ -82,7 +83,7 @@ func (d rewriteDoer) Do(req *http.Request) (*http.Response, error) {
 }
 
 // rig is a fully wired schedrun runtime over an isolated Ledger and a
-// throwaway job DB: the scheduler (BackfillCap 1) and a deterministic runner
+// throwaway job DB: the scheduler and a deterministic runner
 // share one registry, and the fake notifier captures the sends. sqlDB is the
 // job DB's pool, for the cases that close the store under the runtime.
 type rig struct {
@@ -120,7 +121,7 @@ func newRigWith(t *testing.T, workerClock clock.Clock, notif scheduler.Notifier)
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
-		DB: db, Client: flywheel.NewClient(db), Driver: driver, BackfillCap: backfillCap,
+		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
@@ -170,7 +171,7 @@ func seedDay(t *testing.T, a *storage.Adapter, recs ...engine.DayRecord) {
 // lands after upsertClock; a later Tick then makes it due.
 func upsertTripwire(t *testing.T, r *rig, upsertClock time.Time) {
 	t.Helper()
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(upsertClock), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(upsertClock), r.db, flynode.Periodic{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: "0 9 * * *", Queue: queueName, Active: true,
 	}))
 }
@@ -241,7 +242,7 @@ func TestRun_SilentDayThroughRealNotifierHTTP(t *testing.T) {
 func TestRun_BellPeriodicFiresToUser(t *testing.T) {
 	workerNow := at(2026, 7, 5, 21, 35)
 	r := newRig(t, clock.NewFixedClock(workerNow))
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 20, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 5, 20, 0)), r.db, flynode.Periodic{
 		Slug: slugBell, Kind: kindBell, Cron: "30 21 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -263,7 +264,7 @@ func TestRun_BellPeriodicFiresToUser(t *testing.T) {
 // grace), so a later Tick makes it due.
 func upsertBackstop(t *testing.T, r *rig, upsertClock time.Time) {
 	t.Helper()
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(upsertClock), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(upsertClock), r.db, flynode.Periodic{
 		Slug: slugBellFallback, Kind: kindBellFallback, Cron: "0 23 * * *", Queue: queueName, Active: true,
 	}))
 }
@@ -491,7 +492,7 @@ func TestBellDiscardDoesNotParkPeriodic(t *testing.T) {
 	r := newRigWith(t, clock.NewFixedClock(bucket), notif)
 
 	// Declare the bell an hour before its mark, so the 19:00 bucket is its next fire.
-	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(at(2026, 7, 5, 18, 0)), r.db, flywheel.PeriodicSpec{
+	require.NoError(t, flynode.DeclarePeriodic(ctxAt(at(2026, 7, 5, 18, 0)), r.db, flynode.Periodic{
 		Slug: slugBell, Kind: kindBell, Cron: "0 19 * * *", Queue: queueName, Active: true,
 	}))
 
@@ -532,7 +533,7 @@ func TestBellDiscardDoesNotParkPeriodic(t *testing.T) {
 
 // TestRun_MissedFireCatchUpBoundedToOne is the "killed mid-evening still fires
 // next morning" proof. The daemon is down across several tripwire fires; on the
-// supervised restart the scheduler tick backfills, but BackfillCap:1 enqueues
+// supervised restart the scheduler tick catches up, but the latest-only policy enqueues
 // only the single most-recent missed bucket — one catch-up fire, not a week of
 // them — and the worker still fires the morning tripwire.
 func TestRun_MissedFireCatchUpBoundedToOne(t *testing.T) {
@@ -549,10 +550,23 @@ func TestRun_MissedFireCatchUpBoundedToOne(t *testing.T) {
 	tickCtx := ctxAt(workerNow)
 	n, err := r.sched.Tick(tickCtx)
 	require.NoError(t, err)
-	require.Equal(t, 1, n, "BackfillCap:1 catches up only the most-recent missed bucket")
+	require.Equal(t, 1, n, "only the most-recent missed bucket is caught up")
 
 	require.NoError(t, r.runner.RunUntilIdle(tickCtx))
 	require.Equal(t, 1, r.notif.count(engine.ChannelUser), "the missed morning still fires after restart")
+}
+
+// TestUpsertPeriodics_MissedDaysCatchUpOnce proves the bound on the periodics
+// production declares, not on ones a test wrote: with the companion owning the
+// evening, days of downtime end in one tripwire and one backstop, and nothing from
+// the suppressed bell.
+func TestUpsertPeriodics_MissedDaysCatchUpOnce(t *testing.T) {
+	r := newRig(t, clock.NewFixedClock(at(2026, 7, 9, 23, 30)))
+	require.NoError(t, upsertPeriodics(ctxAt(at(2026, 7, 5, 12, 0)), r.db, r.store, true))
+
+	n, err := r.sched.Tick(ctxAt(at(2026, 7, 9, 23, 30)))
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "one tripwire and one backstop, however many days were missed")
 }
 
 // ── Idempotency (A5) ─────────────────────────────────────────────────────────

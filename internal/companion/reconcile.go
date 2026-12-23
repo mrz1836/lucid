@@ -27,7 +27,7 @@ type ReconcileOptions struct {
 // Reconcile re-arms every parked companion periodic and reports what it changed.
 //
 // A periodic is parked when it should be running (the intended-active guard
-// below) but the job store says otherwise: it is inactive, or its cursor is
+// below) but the job store says otherwise: it is inactive or paused, or its cursor is
 // frozen far enough in the past that no tick is advancing it. That is the silent
 // failure this pass exists for — nothing is broken, a scheduled send simply
 // never comes again — and it is why repair goes through the binary rather than a

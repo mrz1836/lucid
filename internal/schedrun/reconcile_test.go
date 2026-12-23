@@ -365,14 +365,14 @@ func TestReconcile_SurfacesAFailedReArm(t *testing.T) {
 }
 
 // TestReconcile_SurfacesAFailedCursorReset is the same promise on the --no-fire
-// path, where the repair is a delete-and-redeclare rather than a flag flip.
+// path, where the cursor moves before the flag flips.
 func TestReconcile_SurfacesAFailedCursorReset(t *testing.T) {
 	seedClock := at(2026, 7, 5, 12, 0)
 	db := openReadOnlyStore(t, seedParkedStoreOnDisk(t, seedClock))
 
 	_, err := Reconcile(ctxAt(at(2026, 7, 6, 7, 0)), db, ReconcileOptions{NoFire: true})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reset periodic")
+	assert.Contains(t, err.Error(), "skip missed fires of periodic")
 }
 
 // ── ReconcileStore: the on-disk seam ─────────────────────────────────────────

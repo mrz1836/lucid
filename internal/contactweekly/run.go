@@ -28,12 +28,6 @@ const (
 	kindWeekly = "lucid_contact_weekly"
 	slugWeekly = "lucid-contact-weekly"
 
-	// backfillCap is the bounded missed-fire catch-up the flynode boot spine
-	// applies (a single most-recent bucket — the one late attempt). It is
-	// mirrored here only so the in-process test rig builds its scheduler with
-	// the same cap the daemon runs.
-	backfillCap = 1
-
 	// envContactWeeklyDB overrides the job-DB path when no explicit path is
 	// passed. Like the other nodes' job DBs it is disposable machinery, not
 	// Ledger truth, so it lives outside ~/.lucid by default.
@@ -377,7 +371,7 @@ func upsertWeeklyPeriodic(ctx context.Context, db flywheel.Executor, cfg config.
 	if err != nil {
 		return err
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugWeekly, Kind: kindWeekly, Cron: cron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("contactweekly: upsert weekly periodic: %w", err)

@@ -566,7 +566,7 @@ func TestUpsertWeeklyPeriodic_RejectsMalformedConfig(t *testing.T) {
 // --- Node wiring: end-to-end through the flywheel machinery -----------------------------
 
 // rig is a flywheel runtime over an isolated Ledger and a throwaway job DB:
-// the scheduler (BackfillCap 1) and a runner share one registry.
+// the scheduler and a runner share one registry.
 type rig struct {
 	db     flywheel.Executor
 	store  *storage.Adapter
@@ -585,7 +585,7 @@ func newRig(t *testing.T, clk clock.Clock, due DueReader) *rig {
 
 	driver := flywheel.NewSQLiteDriver(db)
 	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
-		DB: db, Client: flywheel.NewClient(db), Driver: driver, BackfillCap: backfillCap,
+		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
@@ -641,6 +641,20 @@ func TestRun_HostAsleepAcrossMark_OneLateAttempt(t *testing.T) {
 	n, err = g.sched.Tick(ctxAt(wake.Add(5 * time.Minute)))
 	require.NoError(t, err)
 	assert.Zero(t, n, "nothing more is enqueued until next Monday")
+}
+
+// TestRun_MissedWeeksCatchUpOnce: a node down for weeks comes back to one list,
+// never one for every Monday it slept through.
+func TestRun_MissedWeeksCatchUpOnce(t *testing.T) {
+	wake := mondayMark().Add(5 * time.Minute)
+	g := newRig(t, clock.NewFixedClock(wake), &fakeDue{view: sampleView()})
+	require.NoError(t, upsertWeeklyPeriodic(ctxAt(mondayMark().AddDate(0, 0, -22)), g.db, config.DefaultContactWeekly()))
+
+	n, err := g.sched.Tick(ctxAt(wake))
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "four missed Mondays catch up as one")
+	require.NoError(t, g.runner.RunUntilIdle(ctxAt(wake)))
+	assert.Len(t, g.del.Sends, 1)
 }
 
 // --- Run: production wiring --------------------------------------------------------------

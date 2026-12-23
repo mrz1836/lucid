@@ -65,6 +65,11 @@ const (
 	cmdRun       = "lucid scheduler run"
 )
 
+// schemaBehind describes a job store whose schema is older than this binary, as
+// after an upgrade whose daemon has not restarted yet, and names the remedy. The
+// report never migrates a store itself: it opens them read-only.
+const schemaBehind = "schema is behind this lucid — restart the scheduler daemon to migrate it"
+
 // staleCursorGrace is how far behind an *active* periodic's next run may fall
 // before the report reads its cursor as stuck rather than merely due. It mirrors
 // the identical constant in internal/schedrun, so `status` and `reconcile` agree
@@ -181,14 +186,15 @@ type RunSummary struct {
 }
 
 // DBInput is the gathered state of one disposable job DB, handed to [Assemble].
-// Exactly one of the failure conditions may hold: Err is non-empty when the DB
+// At most one of the failure conditions may hold: Err is non-empty when the DB
 // could not be opened or read (malformed/locked), Missing is true when the file
-// does not exist, and otherwise the DB was read cleanly and Periodics/Failures
+// does not exist, Outdated is true when its schema is older than this binary, and otherwise the DB was read cleanly and Periodics/Failures
 // carry its contents. The gatherer never panics on a missing DB — it sets
 // Missing and lets [Assemble] classify it.
 type DBInput struct {
 	Path      string
 	Missing   bool
+	Outdated  bool
 	Err       string
 	Periodics []PeriodicStatus
 	Failures  []RunFailure
@@ -343,6 +349,8 @@ func worst(groups ...[]Check) CheckState {
 //   - missing/malformed engine job DB                       -> error (always)
 //   - missing/malformed companion job DB (companion on)    -> error
 //   - missing companion job DB (companion off)             -> not a fault (expected)
+//   - engine or required companion job DB outdated         -> error, naming the restart
+//   - outdated companion job DB (companion off)            -> not a fault (no daemon opens it)
 //   - enabled companion with a missing prompt file         -> error
 //   - required periodic inactive/missing (companion on)    -> error
 //   - intended-active engine periodic parked (off, or its
@@ -436,7 +444,9 @@ func classifyCompanion(c CompanionInfo) []Check {
 // malformed DB is always an error; a missing DB is an error only when required
 // (the engine DB always, the companion DB when the companion is enabled). A
 // missing-but-not-required DB is reported as Unknown with an explanatory detail
-// and contributes no verdict-lowering check.
+// and contributes no verdict-lowering check. An outdated DB follows the missing
+// rule rather than the malformed one, because the daemon migrates its own store:
+// restarting it cannot help a store whose daemon is switched off.
 func classifyDB(in DBInput, name string, required bool) (DBReport, []Check) {
 	rep := DBReport{Path: in.Path, Periodics: in.Periodics, State: Ok}
 	switch {
@@ -448,6 +458,18 @@ func classifyDB(in DBInput, name string, required bool) (DBReport, []Check) {
 			State:  Error,
 			Detail: fmt.Sprintf("%s job store at %s is unreadable: %s", name, in.Path, in.Err),
 		}}
+	case in.Outdated && required:
+		rep.State = Error
+		rep.Detail = schemaBehind
+		return rep, []Check{{
+			Name:   name + ".db",
+			State:  Error,
+			Detail: fmt.Sprintf("%s job store at %s: %s", name, in.Path, schemaBehind),
+		}}
+	case in.Outdated:
+		rep.State = Unknown
+		rep.Detail = "left by an older lucid (companion disabled)"
+		return rep, nil
 	case in.Missing && required:
 		rep.State = Error
 		rep.Detail = "missing — scheduler not initialized"

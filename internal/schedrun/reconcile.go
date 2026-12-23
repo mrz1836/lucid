@@ -56,7 +56,7 @@ type ReconcileReport = flynode.ReconcileReport
 // Reconcile re-arms every parked Engine periodic and reports what it changed.
 //
 // A periodic is parked when the configuration says it should be running (the
-// intended-active guard below) but the job store says otherwise: it is inactive,
+// intended-active guard below) but the job store says otherwise: it is inactive, paused,
 // or its cursor is frozen far enough in the past that no tick is advancing it.
 // That is the silent failure this pass exists for — nothing is broken, a
 // scheduled send simply never comes again — and it is why repair goes through
@@ -130,7 +130,7 @@ func intendedActive(slug string, companionEnabled bool) (want, known bool) {
 }
 
 // parked reports whether an intended-active periodic is in the state repair
-// exists for: switched off, or with a cursor stuck far enough in the past that
+// exists for: switched off, paused, or with a cursor stuck far enough in the past that
 // no tick is moving it (see [flynode.StaleCursorGrace]). The Engine and the
 // companion share one definition of it, so their two stores can never disagree
 // about what "parked" means.

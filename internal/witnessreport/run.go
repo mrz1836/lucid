@@ -29,11 +29,6 @@ const (
 	kindWeekly = "lucid_witness_report_weekly"
 	slugWeekly = "lucid-witness-report-weekly"
 
-	// backfillCap is the bounded missed-fire catch-up the flynode boot spine
-	// applies (a single most-recent bucket). It is mirrored here only so the
-	// in-process test rig builds its scheduler with the same cap the daemon runs.
-	backfillCap = 1
-
 	// envWitnessReportDB overrides the job-DB path when --db is not passed. Like
 	// the Engine's flywheel.db and the companion's companion.db it is disposable
 	// machinery, not Ledger truth, so it lives outside ~/.lucid by default.
@@ -721,7 +716,7 @@ func upsertWeeklyPeriodic(ctx context.Context, db flywheel.Executor, cfg config.
 	if err != nil {
 		return err
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugWeekly, Kind: kindWeekly, Cron: cron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("witnessreport: upsert weekly periodic: %w", err)

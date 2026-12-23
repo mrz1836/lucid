@@ -87,6 +87,38 @@ func TestGatherDB_ReadsPeriodics(t *testing.T) {
 	assert.False(t, trip.Active, "an inactive periodic is read as inactive, not missing")
 }
 
+// TestGatherDB_OutdatedStoreIsNamedNotRead: a store an older binary created, not
+// migrated yet, is reported Outdated rather than as a raw missing-column error,
+// and the read leaves the file exactly as it was: migrating is the daemon's job.
+func TestGatherDB_OutdatedStoreIsNamedNotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flywheel.db")
+	seedJobDB(t, path, flywheel.PeriodicSpec{Slug: SlugTripwire, Kind: "lucid_tripwire", Cron: "0 6 * * *", Queue: "lucid", Active: true})
+	db, sqlDB := lucidtest.JobDB(t, path)
+	lucidtest.RewindJobStore(t, db)
+	require.NoError(t, sqlDB.Close())
+	before := fileSHA256(t, path)
+
+	in := GatherDB(context.Background(), path)
+	assert.True(t, in.Outdated)
+	assert.Empty(t, in.Err)
+	assert.Empty(t, in.Periodics)
+	assert.Equal(t, before, fileSHA256(t, path), "the report never migrates a store")
+}
+
+// TestGatherDB_PausedPeriodicReadsInactive: a paused periodic never fires, so it
+// is reported in the state the fault line and its repair command are written for.
+func TestGatherDB_PausedPeriodicReadsInactive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flywheel.db")
+	seedJobDB(t, path, flywheel.PeriodicSpec{Slug: SlugTripwire, Kind: "lucid_tripwire", Cron: "0 6 * * *", Queue: "lucid", Active: true})
+	db, sqlDB := lucidtest.JobDB(t, path)
+	require.NoError(t, flywheel.PausePeriodic(context.Background(), db, SlugTripwire))
+	require.NoError(t, sqlDB.Close())
+
+	in := GatherDB(context.Background(), path)
+	require.Len(t, in.Periodics, 1)
+	assert.False(t, in.Periodics[0].Active)
+}
+
 // TestGatherDB_Malformed: a file that is not a sqlite DB yields Err (malformed),
 // classified as an error by Assemble — never a panic.
 func TestGatherDB_Malformed(t *testing.T) {

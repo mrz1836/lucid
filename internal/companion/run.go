@@ -32,11 +32,6 @@ const (
 	slugNight           = "lucid-companion-night"
 	slugMorningBackstop = "lucid-companion-morning-backstop"
 
-	// backfillCap is the bounded missed-fire catch-up the flynode boot spine
-	// applies (a single most-recent bucket). It is mirrored here only so the
-	// in-process test rig builds its scheduler with the same cap the daemon runs.
-	backfillCap = 1
-
 	// envCompanionDB overrides the job-DB path when --db is not passed. Like the
 	// Engine's flywheel.db it is disposable machinery, not Ledger truth, so it
 	// lives outside ~/.lucid by default.
@@ -574,10 +569,10 @@ func buildRegistry(r *Runner, clk clock.Clock) *flywheel.Registry {
 // instant, and the morning backstop fires a grace period after the morning. It
 // is idempotent by slug, safe to call on every boot.
 //
-// No SetPeriodicActive call follows the upserts, unlike the Engine's evening
-// pair: nothing here toggles by configuration, because the companion node only
-// runs at all when the companion is enabled — so all three of its periodics are
-// intended active whenever this code is reachable.
+// All three are declared active, unlike the Engine's evening pair: nothing here
+// toggles by configuration, because the companion node only runs at all when the
+// companion is enabled — so all three of its periodics are intended active
+// whenever this code is reachable.
 func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.Adapter) error {
 	chain, err := store.ReadChainConfig()
 	if err != nil {
@@ -600,17 +595,17 @@ func upsertPeriodics(ctx context.Context, db flywheel.Executor, store *storage.A
 	if err != nil {
 		return err
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugMorning, Kind: kindMorning, Cron: morningCron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("companion: upsert morning periodic: %w", err)
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugNight, Kind: kindNight, Cron: nightCron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("companion: upsert night periodic: %w", err)
 	}
-	if err := flywheel.UpsertPeriodic(ctx, db, flywheel.PeriodicSpec{
+	if err := flynode.DeclarePeriodic(ctx, db, flynode.Periodic{
 		Slug: slugMorningBackstop, Kind: kindMorningBackstop, Cron: backstopCron, Queue: queueName, Active: true,
 	}); err != nil {
 		return fmt.Errorf("companion: upsert morning backstop periodic: %w", err)
