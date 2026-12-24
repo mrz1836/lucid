@@ -621,6 +621,35 @@ func TestSchedulerReconcile_JSON(t *testing.T) {
 	assert.NotEmpty(t, doc.Reconciled[0].NextRun)
 }
 
+// TestScheduler_TimesAreLocalInTextAndUTCInJSON covers both commands that show a
+// job store's times: a person reads them on the host's clock, and --json carries
+// the same instants in UTC, for a next run read from the store and for one
+// `reconcile --no-fire` just computed.
+func TestScheduler_TimesAreLocalInTextAndUTCInJSON(t *testing.T) {
+	lucidtest.LocalZone(t, lucidtest.EST())
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		text, json string
+	}{
+		{"status", []string{"scheduler", "status"}, `next=\S+ 23:00 EST`, `"next_run": ?"\S+T04:00:00Z"`},
+		{"reconcile", []string{"scheduler", "reconcile"}, `next run \S+ 06:00 EST`, `"next_run": ?"\S+T11:00:00Z"`},
+		{"reconcile --no-fire", []string{"scheduler", "reconcile", "--no-fire"}, `next run \S+ 06:00 EST`, `"next_run": ?"\S+T11:00:00Z"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// status exits on its verdict, which this fixture's parked send makes an
+			// error, so only the output is asserted.
+			seedReconcileEnv(t)
+			out, _, _ := runRoot(t, BuildInfo{Version: "dev"}, tc.args...)
+			assert.Regexp(t, tc.text, out)
+
+			seedReconcileEnv(t)
+			out, _, _ = runRoot(t, BuildInfo{Version: "dev"}, append(tc.args, "--json")...)
+			assert.Regexp(t, tc.json, out)
+		})
+	}
+}
+
 // TestSchedulerReconcile_SlugNarrowsTheRepair: an operator acting on a status
 // line repairs the send it named and nothing else.
 func TestSchedulerReconcile_SlugNarrowsTheRepair(t *testing.T) {
@@ -661,7 +690,7 @@ func TestSchedulerReconcile_ReportsAStuckCursorAndTheLateSend(t *testing.T) {
 	_, schedulerDB, _ := seedScheduler(t, true, "PROMPT\n")
 	stale := clock.WithClock(context.Background(), clock.NewFixedClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
 	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	require.NoError(t, flywheel.UpsertPeriodic(stale, db, flywheel.PeriodicSpec{
 		Slug: schedstatus.SlugTripwire, Kind: "lucid_tripwire", Cron: "0 6 * * *", Queue: "lucid", Active: true,
 	}))

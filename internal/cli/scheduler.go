@@ -18,6 +18,7 @@ import (
 	"github.com/mrz1836/lucid/internal/notify"
 	"github.com/mrz1836/lucid/internal/router"
 	"github.com/mrz1836/lucid/internal/schedrun"
+	"github.com/mrz1836/lucid/internal/schedstatus"
 	"github.com/mrz1836/lucid/internal/scheduler"
 	"github.com/mrz1836/lucid/internal/storage"
 	"github.com/mrz1836/lucid/internal/witnessreport"
@@ -34,11 +35,6 @@ const (
 	reconcileFlagSlug   = "slug"
 	reconcileFlagNoFire = "no-fire"
 )
-
-// reconcileTimeLayout formats a re-armed periodic's next run in the human
-// report — minute resolution with the zone named, the same layout
-// `scheduler status` prints its next-run column in, so the two read alike.
-const reconcileTimeLayout = "2006-01-02 15:04 MST"
 
 // The two job stores `reconcile` spans, named in the report and in the `store`
 // field of every re-armed row. They are the same two `scheduler status` inspects,
@@ -175,7 +171,10 @@ behavior. With the companion disabled its store is skipped; with the companion
 enabled but its store absent the line names it and the pass still succeeds,
 unless --companion-db pointed at it explicitly.
 
-It is safe to run any time: idempotent, it creates no periodic, edits no cron
+After an upgrade, restart the daemon first: this command migrates the job stores,
+and a daemon still running the older lucid can misread them.
+
+It is safe to repeat: idempotent, it creates no periodic, edits no cron
 expression, moves no healthy periodic's next run, and sends nothing itself.`,
 		Args: cobra.NoArgs,
 		Example: `  # Repair everything parked, in both stores.
@@ -349,7 +348,7 @@ func reconcileLines(out reconcileOutput) []string {
 	lines = append(lines, fmt.Sprintf("Re-armed: %d", len(out.Reconciled)))
 	for _, p := range out.Reconciled {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s; next run %s%s",
-			p.Store, p.Slug, wasState(p.WasActive), p.NextRun.Format(reconcileTimeLayout), missedSuffix(p.FiresMissed)))
+			p.Store, p.Slug, wasState(p.WasActive), schedstatus.FormatTime(p.NextRun), missedSuffix(p.FiresMissed)))
 	}
 	return lines
 }

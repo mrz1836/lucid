@@ -188,13 +188,13 @@ type RunSummary struct {
 // DBInput is the gathered state of one disposable job DB, handed to [Assemble].
 // At most one of the failure conditions may hold: Err is non-empty when the DB
 // could not be opened or read (malformed/locked), Missing is true when the file
-// does not exist, Outdated is true when its schema is older than this binary, and otherwise the DB was read cleanly and Periodics/Failures
-// carry its contents. The gatherer never panics on a missing DB — it sets
+// does not exist, Outdated says what to do about a schema older than this binary,
+// and otherwise the DB was read cleanly and Periodics/Failures carry its contents. The gatherer never panics on a missing DB — it sets
 // Missing and lets [Assemble] classify it.
 type DBInput struct {
 	Path      string
 	Missing   bool
-	Outdated  bool
+	Outdated  string
 	Err       string
 	Periodics []PeriodicStatus
 	Failures  []RunFailure
@@ -227,8 +227,8 @@ type JobStorePath struct {
 // line; JobKind is the raw job kind, which tells a morning backstop apart from
 // the primary send; Store is the job store it was read from, named as in
 // job_stores. FinishedAt is the finalize time in RFC3339 UTC for the machine
-// contract, while At carries the same instant in local time for ordering and the
-// text render — it is never marshaled. Error is the provider error chain the
+// contract, while At carries the same instant for ordering and the text render —
+// it is never marshaled. Error is the provider error chain the
 // marker recorded; it is reported in JSON only.
 type ComposeFallback struct {
 	Kind       string    `json:"kind"`
@@ -458,15 +458,15 @@ func classifyDB(in DBInput, name string, required bool) (DBReport, []Check) {
 			State:  Error,
 			Detail: fmt.Sprintf("%s job store at %s is unreadable: %s", name, in.Path, in.Err),
 		}}
-	case in.Outdated && required:
+	case in.Outdated != "" && required:
 		rep.State = Error
-		rep.Detail = schemaBehind
+		rep.Detail = in.Outdated
 		return rep, []Check{{
 			Name:   name + ".db",
 			State:  Error,
-			Detail: fmt.Sprintf("%s job store at %s: %s", name, in.Path, schemaBehind),
+			Detail: fmt.Sprintf("%s job store at %s: %s", name, in.Path, in.Outdated),
 		}}
-	case in.Outdated:
+	case in.Outdated != "":
 		rep.State = Unknown
 		rep.Detail = "left by an older lucid (companion disabled)"
 		return rep, nil
@@ -584,7 +584,7 @@ func classifyEnginePeriodic(rep *DBReport, exp engineExpectation, now time.Time)
 			Name:  name,
 			State: Error,
 			Detail: fmt.Sprintf("%s (%s) is active but its next run is stuck at %s — nothing is advancing it; %s",
-				exp.label, exp.slug, p.NextRun.Format(timeLayout), remedy(cmdReconcile, exp.slug)),
+				exp.label, exp.slug, FormatTime(p.NextRun), remedy(cmdReconcile, exp.slug)),
 		}}
 	default:
 		return nil
@@ -672,7 +672,7 @@ func classifyCompanionPeriodic(rep *DBReport, slug, label string, now time.Time)
 			Name:  name,
 			State: Error,
 			Detail: fmt.Sprintf("%s (%s) is active but its next run is stuck at %s — nothing is advancing it; %s",
-				label, slug, p.NextRun.Format(timeLayout), remedy(cmdReconcile, slug)),
+				label, slug, FormatTime(p.NextRun), remedy(cmdReconcile, slug)),
 		}}
 	default:
 		return nil

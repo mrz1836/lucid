@@ -106,7 +106,7 @@ func TestBoot_LeadsAtOnceOverALiveLease(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flynode.MigrateJobStore(seed))
+	require.NoError(t, flynode.MigrateJobStore(t.Context(), seed))
 	now := time.Now().UTC()
 	_, err := seed.Exec(context.Background(),
 		`INSERT INTO job_leaders (name, holder, executor_id, fence, acquired_at, renewed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -151,6 +151,25 @@ func TestBoot_DuePeriodicWakesTheRunner(t *testing.T) {
 	}
 }
 
+// TestJobStoreTooOldNamesTheRemedy: a store lucid v0.46.2 or older left is refused
+// by the daemon and by reconcile, untouched, with the store's path and what to do.
+func TestJobStoreTooOldNamesTheRemedy(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "job.db")
+	seed, seedSQL := lucidtest.JobDB(t, dbPath)
+	require.NoError(t, flynode.MigrateJobStore(t.Context(), seed))
+	lucidtest.UnversionJobStore(t, seed)
+	require.NoError(t, seedSQL.Close())
+
+	err := flynode.Boot(t.Context(), flynode.BootConfig{Pkg: "nodetest", DBPath: dbPath, Store: noScaffold{}})
+	require.ErrorIs(t, err, flynode.ErrJobStoreTooOld)
+	assert.Contains(t, err.Error(), dbPath)
+
+	_, err = flynode.ReconcileStore(t.Context(), dbPath, flynode.ReconcileOptions{Pkg: "nodetest"})
+	require.ErrorIs(t, err, flynode.ErrJobStoreTooOld)
+	assert.Contains(t, err.Error(), dbPath)
+}
+
 // TestBoot_UpgradesAnOlderStoreInPlace: the store a v0.46 daemon left behind
 // migrates on the first boot of this one, and its periodic keeps its next run and
 // takes the catch-up policy the daemon declares.
@@ -159,7 +178,7 @@ func TestBoot_UpgradesAnOlderStoreInPlace(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flynode.MigrateJobStore(seed))
+	require.NoError(t, flynode.MigrateJobStore(t.Context(), seed))
 	require.NoError(t, flynode.DeclarePeriodic(ctx, seed, periodic(farCron)))
 	before, err := flywheel.ListPeriodics(ctx, seed)
 	require.NoError(t, err)

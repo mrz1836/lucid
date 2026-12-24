@@ -4,7 +4,8 @@
 // constructor every storage-exercising package used to re-roll. [FakeDeliverer]
 // is the shared text-message delivery double the companion and workout node
 // tests drive (their Deliverer interfaces are structurally identical). [JobDB]
-// opens a daemon's go-flywheel job store for a test to seed or read.
+// opens a daemon's go-flywheel job store for a test to seed or read. [LocalZone]
+// fixes the host's local zone for a test of what a person reads.
 //
 // It imports internal/storage (and, for the delivery double, only the standard
 // library; for the job store, go-flywheel), so any package that already depends

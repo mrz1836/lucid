@@ -134,7 +134,7 @@ func seedStatusJobDB(t *testing.T, path string, specs ...flywheel.PeriodicSpec) 
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	db, sqlDB := lucidtest.JobDB(t, path)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	for _, s := range specs {
 		require.NoError(t, flywheel.UpsertPeriodic(context.Background(), db, s))
 		if !s.Active {

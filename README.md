@@ -249,6 +249,9 @@ lucid update --force    # reinstall the latest even if already current
 lucid update --verbose  # narrate each step
 ```
 
+If the scheduler daemon is installed, stop it before the update and start it after
+([how](docs/usage/install.md#upgrading-with-the-scheduler-installed)).
+
 Every other command also runs a passive, cached background check and prints a one‑line
 "a new version is available" notice. It never blocks or fails a command, is skipped for
 development builds, and is silenced by `LUCID_NO_UPDATE_CHECK=1` (or the shared

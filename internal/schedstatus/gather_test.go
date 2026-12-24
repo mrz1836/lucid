@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/storage"
 )
@@ -24,7 +25,7 @@ func seedJobDB(t *testing.T, path string, specs ...flywheel.PeriodicSpec) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	db, sqlDB := lucidtest.JobDB(t, path)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	for _, s := range specs {
 		require.NoError(t, flywheel.UpsertPeriodic(context.Background(), db, s))
 		// A fresh insert's active column defaults true regardless of the spec, so
@@ -99,10 +100,23 @@ func TestGatherDB_OutdatedStoreIsNamedNotRead(t *testing.T) {
 	before := fileSHA256(t, path)
 
 	in := GatherDB(context.Background(), path)
-	assert.True(t, in.Outdated)
+	assert.Equal(t, schemaBehind, in.Outdated)
 	assert.Empty(t, in.Err)
 	assert.Empty(t, in.Periodics)
 	assert.Equal(t, before, fileSHA256(t, path), "the report never migrates a store")
+}
+
+// TestGatherDB_StoreTooOldToMigrate: restarting the daemon does not help a store
+// with no recorded schema version, so the advice is the one the daemon fails with.
+func TestGatherDB_StoreTooOldToMigrate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flywheel.db")
+	seedJobDB(t, path)
+	db, sqlDB := lucidtest.JobDB(t, path)
+	lucidtest.UnversionJobStore(t, db)
+	require.NoError(t, sqlDB.Close())
+
+	in := GatherDB(context.Background(), path)
+	assert.Equal(t, flynode.ErrJobStoreTooOld.Error(), in.Outdated)
 }
 
 // TestGatherDB_PausedPeriodicReadsInactive: a paused periodic never fires, so it
@@ -271,10 +285,10 @@ func TestGather_AssemblesEndToEnd(t *testing.T) {
 }
 
 // TestPeriodicStatuses maps flywheel views, carrying next-run / last-enqueue only
-// when set.
+// when set, and in UTC whatever zone the view gave them in.
 func TestPeriodicStatuses(t *testing.T) {
-	next := time.Date(2026, 7, 17, 6, 0, 0, 0, time.UTC)
-	last := time.Date(2026, 7, 16, 6, 0, 0, 0, time.UTC)
+	next := time.Date(2026, 7, 17, 6, 0, 0, 0, lucidtest.EST())
+	last := time.Date(2026, 7, 16, 6, 0, 0, 0, lucidtest.EST())
 	views := []flywheel.PeriodicView{
 		{Slug: "a", Cron: "0 6 * * *", Active: true, NextRunAt: next, LastEnqueuedAt: &last},
 		{Slug: "b", Active: false}, // zero next-run, nil last-enqueue
@@ -284,18 +298,18 @@ func TestPeriodicStatuses(t *testing.T) {
 	assert.Equal(t, "a", got[0].Slug)
 	assert.True(t, got[0].Present)
 	require.False(t, got[0].NextRun.IsZero())
-	assert.Equal(t, next, got[0].NextRun)
+	assert.Equal(t, next.UTC(), got[0].NextRun)
 	require.False(t, got[0].LastEnqueue.IsZero())
-	assert.Equal(t, last, got[0].LastEnqueue)
+	assert.Equal(t, last.UTC(), got[0].LastEnqueue)
 	assert.True(t, got[1].NextRun.IsZero(), "a zero next-run is left zero")
 	assert.True(t, got[1].LastEnqueue.IsZero(), "a nil last-enqueue stays zero")
 }
 
-// TestRunFailures maps flywheel failure views, formatting the finalized time and
-// treating an empty slice as nil (the healthy case).
+// TestRunFailures maps flywheel failure views, formatting the finalized time in
+// UTC and treating an empty slice as nil (the healthy case).
 func TestRunFailures(t *testing.T) {
 	assert.Nil(t, runFailures(nil))
-	fin := time.Date(2026, 7, 16, 6, 0, 1, 0, time.UTC)
+	fin := time.Date(2026, 7, 16, 6, 0, 1, 0, lucidtest.EST())
 	got := runFailures([]flywheel.FailureView{
 		{Kind: "lucid_companion_morning", ErrorClass: "timeout", ErrorMessage: "discord timed out", FinalizedAt: fin},
 	})
@@ -303,7 +317,7 @@ func TestRunFailures(t *testing.T) {
 	assert.Equal(t, "lucid_companion_morning", got[0].Kind)
 	assert.Equal(t, "timeout", got[0].ErrorClass)
 	assert.Equal(t, "discord timed out", got[0].Message)
-	assert.Equal(t, fin.Format(time.RFC3339), got[0].FinalizedAt)
+	assert.Equal(t, "2026-07-16T11:00:01Z", got[0].FinalizedAt)
 }
 
 // TestReadonlyDSN encodes a space-containing path into a valid read-only file URI.

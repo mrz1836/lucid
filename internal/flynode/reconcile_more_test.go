@@ -24,7 +24,7 @@ func seededStorePath(t *testing.T, slug string, seedAt time.Time) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := openTestStore(t, path)
-	require.NoError(t, MigrateJobStore(seed))
+	require.NoError(t, MigrateJobStore(t.Context(), seed))
 	seedParked(t, seed, slug, seedAt)
 	_ = seedSQL.Close()
 	return path
@@ -118,7 +118,7 @@ func TestReconcile_ResumeError_IsPropagated(t *testing.T) {
 	now := reconcileNow()
 	path := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := openTestStore(t, path)
-	require.NoError(t, MigrateJobStore(seed))
+	require.NoError(t, MigrateJobStore(t.Context(), seed))
 	seedActive(t, seed, slug, now)
 	require.NoError(t, flywheel.PausePeriodic(ctxAt(now), seed, slug))
 	require.NoError(t, seedSQL.Close())

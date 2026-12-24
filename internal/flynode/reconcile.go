@@ -90,8 +90,9 @@ func (o ReconcileOptions) intended(slug string) (want, known bool) {
 }
 
 // ReconciledPeriodic records one re-armed periodic: what it was, when it next
-// runs now, and whether the occurrence it missed is still coming. WasActive is
-// false for a paused periodic as well as an inactive one: neither would fire.
+// runs now, in UTC, and whether the occurrence it missed is still coming.
+// WasActive is false for a paused periodic as well as an inactive one: neither
+// would fire.
 type ReconciledPeriodic struct {
 	Slug        string    `json:"slug"`
 	WasActive   bool      `json:"was_active"`
@@ -176,8 +177,8 @@ func ReconcileStore(ctx context.Context, dbPath string, opts ReconcileOptions) (
 	}
 	defer func() { _ = sqlDB.Close() }()
 	db := flywheel.WrapSQL(sqlDB)
-	if err = MigrateJobStore(db); err != nil {
-		return ReconcileReport{}, fmt.Errorf("%s: migrate job db: %w", pkg, err)
+	if err = MigrateJobStore(ctx, db); err != nil {
+		return ReconcileReport{}, fmt.Errorf("%s: migrate job db %q: %w", pkg, dbPath, err)
 	}
 	return Reconcile(ctx, db, opts)
 }
@@ -214,13 +215,13 @@ func Running(v flywheel.PeriodicView) bool {
 // The cursor moves before the periodic is switched back on, so a daemon ticking
 // on the same store in between cannot fire the occurrence being skipped.
 func rearm(ctx context.Context, db flywheel.Executor, v flywheel.PeriodicView, now time.Time, opts ReconcileOptions) (ReconciledPeriodic, error) {
-	entry := ReconciledPeriodic{Slug: v.Slug, WasActive: Running(v), NextRun: v.NextRunAt}
+	entry := ReconciledPeriodic{Slug: v.Slug, WasActive: Running(v), NextRun: v.NextRunAt.UTC()}
 	if opts.NoFire || v.Paused {
 		next, err := flywheel.SkipMissedFires(ctx, db, v.Slug)
 		if err != nil {
 			return ReconciledPeriodic{}, fmt.Errorf("%s: skip missed fires of periodic %q: %w", opts.pkg(), v.Slug, err)
 		}
-		entry.NextRun = next
+		entry.NextRun = next.UTC()
 	}
 	if v.Paused {
 		if err := flywheel.ResumePeriodic(ctx, db, v.Slug); err != nil {

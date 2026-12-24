@@ -75,8 +75,8 @@ func ctxAt(t time.Time) context.Context {
 // newJobDB opens and migrates a throwaway workout job DB.
 func newJobDB(t *testing.T) flywheel.Executor {
 	t.Helper()
-	db, _ := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "workout.db"))
-	require.NoError(t, flywheel.Migrate(db))
+	db, _ := lucidtest.JobDB(t, flynode.JobDBDSN(filepath.Join(t.TempDir(), "workout.db")))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	return db
 }
 
@@ -372,8 +372,9 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 	r := &Runner{compose: comp, deliver: del, store: store, slot: "12:00"}
 	reg := buildRegistry(r, clk)
 
-	driver := flywheel.NewSQLiteDriver(db)
-	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
+	driver, err := flywheel.NewSQLiteDriver(db)
+	require.NoError(t, err)
+	sched, err := flywheel.NewScheduler(flywheel.SchedulerConfig{
 		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)

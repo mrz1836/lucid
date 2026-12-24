@@ -150,7 +150,7 @@ func TestUpsertPeriodicRejectsClosedDB(t *testing.T) {
 	t.Parallel()
 
 	db, sqlDB := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "workout.db"))
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	require.NoError(t, sqlDB.Close())
 
 	err := upsertPeriodic(ctxAt(at(2026, 7, 19, 12, 0)), db, "12:00")

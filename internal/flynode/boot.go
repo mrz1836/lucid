@@ -48,7 +48,7 @@ const (
 	idlePollInterval = 5 * time.Second
 )
 
-// jobDBDSN builds the hardened SQLite DSN for the disposable job DB: WAL
+// JobDBDSN builds the hardened SQLite DSN for the disposable job DB: WAL
 // journaling (so the go-flywheel startup connection check passes instead of
 // failing on the default journal_mode=delete), a busy timeout to absorb the
 // brief claim lock, NORMAL synchronous, foreign keys on, and immediate
@@ -56,8 +56,9 @@ const (
 // fails and the serialized claim deadlocks under SQLITE_BUSY, exiting the node
 // — which a supervisor then restart-loops. The pragmas use modernc/glebarez's
 // `_pragma=` query syntax (the pure-Go driver, so no CGO), mirroring
-// go-flywheel's own embedder DSN (cmd/flywheel/db.go).
-func jobDBDSN(path string) string {
+// go-flywheel's own embedder DSN (cmd/flywheel/db.go). It is exported so a test
+// drives a runtime over the connection the daemons open.
+func JobDBDSN(path string) string {
 	return "file:" + path +
 		"?_pragma=journal_mode(WAL)" +
 		"&_pragma=busy_timeout(5000)" +
@@ -128,7 +129,7 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 
 	// The DSN is hardened (WAL + busy_timeout + immediate txlock) so the flywheel
 	// startup connection check passes instead of failing on journal_mode=delete.
-	sqlDB, err := OpenJobDB(jobDBDSN(cfg.DBPath))
+	sqlDB, err := OpenJobDB(JobDBDSN(cfg.DBPath))
 	if err != nil {
 		return fmt.Errorf("%s: open job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
@@ -140,8 +141,11 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	// migration, the periodics, and both halves of the node. It wraps the pool,
 	// not a transaction, so the runner and the scheduler can begin their own.
 	db := flywheel.WrapSQL(sqlDB)
-	if err = MigrateJobStore(db); err != nil {
-		return fmt.Errorf("%s: migrate job db: %w", cfg.Pkg, err)
+	// Like the open, the migration finishes even when a stop signal lands during
+	// it: the store is left whole, and the stop is the clean drain that node.Run
+	// reports, not a failed boot.
+	if err = MigrateJobStore(context.WithoutCancel(ctx), db); err != nil {
+		return fmt.Errorf("%s: migrate job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
 	if err = cfg.Store.ScaffoldEngine(); err != nil {
 		return fmt.Errorf("%s: scaffold engine: %w", cfg.Pkg, err)
@@ -152,7 +156,10 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 
 	// One Driver instance shared by the runner and the scheduler: flywheel wants
 	// the two halves of a node speaking to the store through the same driver.
-	driver := flywheel.NewSQLiteDriver(db)
+	driver, err := flywheel.NewSQLiteDriver(db)
+	if err != nil {
+		return fmt.Errorf("%s: build driver: %w", cfg.Pkg, err)
+	}
 	// One wake-up hub shared by the node and the client the scheduler enqueues
 	// through, so a periodic fire wakes the runner as soon as it commits.
 	wakeups := flywheel.NewWakeups()

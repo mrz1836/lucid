@@ -52,3 +52,14 @@ func RewindJobStore(t *testing.T, db flywheel.Executor) {
 		require.NoError(t, err, "rewind the job store: %s", stmt)
 	}
 }
+
+// UnversionJobStore takes a migrated job store back to what lucid v0.46.2 left on
+// disk, as far as a migration can tell: no scheduler lease table, and no record of
+// a schema version.
+func UnversionJobStore(t *testing.T, db flywheel.Executor) {
+	t.Helper()
+	for _, table := range []string{"job_leaders", "job_schema_migrations"} {
+		_, err := db.Exec(context.Background(), "DROP TABLE "+table)
+		require.NoError(t, err, "drop %s", table)
+	}
+}

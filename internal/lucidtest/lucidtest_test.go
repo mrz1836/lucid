@@ -46,7 +46,7 @@ func TestJobDB(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "job.db")
 		db, sqlDB := lucidtest.JobDB(t, path)
 		require.NotNil(t, sqlDB)
-		require.NoError(t, flywheel.Migrate(db))
+		require.NoError(t, flywheel.Migrate(t.Context(), db))
 		require.NoError(t, flywheel.UpsertPeriodic(context.Background(), db, flywheel.PeriodicSpec{
 			Slug: "lucidtest-periodic", Kind: "lucidtest_kind", Cron: "0 6 * * *", Queue: "lucidtest", Active: true,
 		}))

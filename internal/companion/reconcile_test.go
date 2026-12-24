@@ -335,7 +335,7 @@ func TestReconcileStore_ReArmsAParkedPeriodicOnDisk(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "companion.db")
 
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flywheel.Migrate(seed))
+	require.NoError(t, flywheel.Migrate(t.Context(), seed))
 	seedCompanion(t, seed, store, seedAt)
 	parkCompanion(t, seed, slugNight, seedAt)
 	_ = seedSQL.Close()
