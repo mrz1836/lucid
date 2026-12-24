@@ -177,7 +177,7 @@ func ReconcileStore(ctx context.Context, dbPath string, opts ReconcileOptions) (
 	}
 	defer func() { _ = sqlDB.Close() }()
 	db := flywheel.WrapSQL(sqlDB)
-	if err = MigrateJobStore(db); err != nil {
+	if err = MigrateJobStore(ctx, db); err != nil {
 		return ReconcileReport{}, fmt.Errorf("%s: migrate job db: %w", pkg, err)
 	}
 	return Reconcile(ctx, db, opts)

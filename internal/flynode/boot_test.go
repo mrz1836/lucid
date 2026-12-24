@@ -34,8 +34,9 @@ func (f *fakeScaffold) ScaffoldEngine() error {
 
 // TestBoot_ScaffoldsReconcilesAndDrains proves the full boot spine runs — the
 // job DB is opened and migrated, the engine is scaffolded, and Reconcile is
-// invoked — and that node.Run returns a clean nil when ctx is already canceled
-// (the stop-during/after-boot drain every daemon relies on).
+// invoked — and that a ctx canceled before the migration starts still finishes
+// it and returns a clean nil (the stop-during/after-boot drain every daemon
+// relies on).
 func TestBoot_ScaffoldsReconcilesAndDrains(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	store := &fakeScaffold{}
@@ -70,6 +71,9 @@ func TestBoot_ScaffoldsReconcilesAndDrains(t *testing.T) {
 	assert.True(t, store.scaffolded, "Boot scaffolds the engine before reconciling")
 	assert.NotNil(t, reconciledDB, "Boot invokes Reconcile with the opened job DB")
 	assert.FileExists(t, dbPath, "Boot opens and migrates the disposable job DB")
+	drift, err := flywheel.InspectSchema(context.Background(), reconciledDB)
+	require.NoError(t, err)
+	assert.Empty(t, drift, "the stop leaves the store fully migrated")
 }
 
 // TestBoot_OpensJobDBInWALMode proves the disposable job DB is opened in WAL
@@ -117,12 +121,12 @@ func TestBoot_OpensJobDBInWALMode(t *testing.T) {
 		"Boot opens the job DB in WAL mode so the flywheel startup check passes")
 }
 
-// TestOpenJobDB_AppliesTheHardenedPragmas pins what jobDBDSN means to the
+// TestOpenJobDB_AppliesTheHardenedPragmas pins what JobDBDSN means to the
 // driver: on the connection the open makes, the store journals in WAL, waits
 // five seconds on a lock, syncs at NORMAL, and enforces foreign keys — the
 // settings the node's startup connection check and the serialized claim rely on.
 func TestOpenJobDB_AppliesTheHardenedPragmas(t *testing.T) {
-	sqlDB, err := OpenJobDB(jobDBDSN(filepath.Join(t.TempDir(), "job.db")))
+	sqlDB, err := OpenJobDB(JobDBDSN(filepath.Join(t.TempDir(), "job.db")))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 

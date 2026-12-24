@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/schedstatus"
 )
@@ -67,18 +68,18 @@ type statusFallbackSeed struct {
 func seedStatusFallbacks(t *testing.T, path string, seeds ...statusFallbackSeed) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
-	db, sqlDB := lucidtest.JobDB(t, dsn)
+	db, sqlDB := lucidtest.JobDB(t, flynode.JobDBDSN(path))
 	defer func() { require.NoError(t, sqlDB.Close()) }()
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 
 	reg := flywheel.NewRegistry()
 	for _, s := range seeds {
 		flywheel.Register(reg, statusFallbackWorker{kind: s.kind})
 	}
+	driver, err := flywheel.NewSQLiteDriver(db)
+	require.NoError(t, err)
 	runner, err := flywheel.NewRunner(flywheel.RunnerConfig{
-		DB: db, Driver: flywheel.NewSQLiteDriver(db), Registry: reg,
+		DB: db, Driver: driver, Registry: reg,
 		Queues: []string{statusFallbackQueue}, ClaimAnyClass: true, Concurrency: 1,
 	})
 	require.NoError(t, err)

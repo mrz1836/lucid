@@ -690,7 +690,7 @@ func TestSchedulerReconcile_ReportsAStuckCursorAndTheLateSend(t *testing.T) {
 	_, schedulerDB, _ := seedScheduler(t, true, "PROMPT\n")
 	stale := clock.WithClock(context.Background(), clock.NewFixedClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
 	db, sqlDB := lucidtest.JobDB(t, schedulerDB)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	require.NoError(t, flywheel.UpsertPeriodic(stale, db, flywheel.PeriodicSpec{
 		Slug: schedstatus.SlugTripwire, Kind: "lucid_tripwire", Cron: "0 6 * * *", Queue: "lucid", Active: true,
 	}))

@@ -112,15 +112,16 @@ func newRigWith(t *testing.T, workerClock clock.Clock, notif scheduler.Notifier)
 	require.NoError(t, err)
 	require.NoError(t, store.ScaffoldEngine())
 
-	db, sqlDB := lucidtest.JobDB(t, filepath.Join(t.TempDir(), "flywheel.db"))
-	require.NoError(t, flywheel.Migrate(db))
+	db, sqlDB := lucidtest.JobDB(t, flynode.JobDBDSN(filepath.Join(t.TempDir(), "flywheel.db")))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 
 	fake, _ := notif.(*fakeNotifier)
 	sc := scheduler.New(store, notif)
 	reg := buildRegistry(sc, workerClock, store, false)
 
-	driver := flywheel.NewSQLiteDriver(db)
-	sched, err := flywheel.NewSchedulerWithConfig(flywheel.SchedulerConfig{
+	driver, err := flywheel.NewSQLiteDriver(db)
+	require.NoError(t, err)
+	sched, err := flywheel.NewScheduler(flywheel.SchedulerConfig{
 		DB: db, Client: flywheel.NewClient(db), Driver: driver,
 	})
 	require.NoError(t, err)

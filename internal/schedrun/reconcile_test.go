@@ -342,7 +342,7 @@ func seedParkedStoreOnDisk(t *testing.T, seedClock time.Time) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "flywheel.db")
 	db, sqlDB := lucidtest.JobDB(t, path)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedClock), db, flywheel.PeriodicSpec{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
@@ -384,7 +384,7 @@ func TestReconcileStore_ReArmsThroughAPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flywheel.db")
 	seedAt := at(2026, 7, 5, 12, 0)
 	db, sqlDB := lucidtest.JobDB(t, path)
-	require.NoError(t, flywheel.Migrate(db))
+	require.NoError(t, flywheel.Migrate(t.Context(), db))
 	require.NoError(t, flywheel.UpsertPeriodic(ctxAt(seedAt), db, flywheel.PeriodicSpec{
 		Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true,
 	}))
@@ -446,7 +446,7 @@ func TestRun_StartupSelfHealArmsTheIntendedSends(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "flywheel.db")
 	seedClock := at(2026, 7, 5, 12, 0)
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flywheel.Migrate(seed))
+	require.NoError(t, flywheel.Migrate(t.Context(), seed))
 	for _, spec := range []flywheel.PeriodicSpec{
 		{Slug: slugTripwire, Kind: kindTripwire, Cron: "0 6 * * *", Queue: queueName, Active: true},
 		{Slug: slugBell, Kind: kindBell, Cron: "0 19 * * *", Queue: queueName, Active: true},

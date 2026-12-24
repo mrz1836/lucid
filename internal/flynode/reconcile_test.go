@@ -51,7 +51,7 @@ func openTestStore(t *testing.T, dsn string) (flywheel.Executor, *sql.DB) {
 func newSeamDB(t *testing.T) (flywheel.Executor, *sql.DB) {
 	t.Helper()
 	db, sqlDB := openTestStore(t, filepath.Join(t.TempDir(), "job.db"))
-	require.NoError(t, MigrateJobStore(db))
+	require.NoError(t, MigrateJobStore(t.Context(), db))
 	return db, sqlDB
 }
 
@@ -242,7 +242,7 @@ func TestReconcileStore_RepairsAStoreOnDisk(t *testing.T) {
 	// Seed a parked periodic and then close the handle completely, so the pass
 	// has to open the store on its own the way the command layer makes it.
 	seed, seedSQL := openTestStore(t, path)
-	require.NoError(t, MigrateJobStore(seed))
+	require.NoError(t, MigrateJobStore(t.Context(), seed))
 	seedParked(t, seed, slug, now.Add(-24*time.Hour))
 	require.NoError(t, seedSQL.Close())
 

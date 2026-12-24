@@ -106,7 +106,7 @@ func TestBoot_LeadsAtOnceOverALiveLease(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flynode.MigrateJobStore(seed))
+	require.NoError(t, flynode.MigrateJobStore(t.Context(), seed))
 	now := time.Now().UTC()
 	_, err := seed.Exec(context.Background(),
 		`INSERT INTO job_leaders (name, holder, executor_id, fence, acquired_at, renewed_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -159,7 +159,7 @@ func TestBoot_UpgradesAnOlderStoreInPlace(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "job.db")
 	seed, seedSQL := lucidtest.JobDB(t, dbPath)
-	require.NoError(t, flynode.MigrateJobStore(seed))
+	require.NoError(t, flynode.MigrateJobStore(t.Context(), seed))
 	require.NoError(t, flynode.DeclarePeriodic(ctx, seed, periodic(farCron)))
 	before, err := flywheel.ListPeriodics(ctx, seed)
 	require.NoError(t, err)

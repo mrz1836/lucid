@@ -37,7 +37,7 @@ func newDriftedStore(t *testing.T) flywheel.Executor {
 	t.Helper()
 
 	db, _ := openTestStore(t, filepath.Join(t.TempDir(), "job.db"))
-	require.NoError(t, flywheel.Migrate(db), "a fresh store migrates cleanly at the current schema")
+	require.NoError(t, flywheel.Migrate(t.Context(), db), "a fresh store migrates cleanly at the current schema")
 
 	for _, stmt := range preDriftDDL() {
 		_, err := db.Exec(context.Background(), stmt)
@@ -79,7 +79,7 @@ func indexDDL(t *testing.T, db flywheel.Executor) map[string]string {
 func TestMigrateJobStoreHealsDriftedIndexes(t *testing.T) {
 	db := newDriftedStore(t)
 
-	require.NoError(t, MigrateJobStore(db),
+	require.NoError(t, MigrateJobStore(t.Context(), db),
 		"a drifted job store migrates clean with reconciliation on — the daemon boots instead of crash-looping")
 
 	ddl := indexDDL(t, db)
@@ -107,7 +107,7 @@ func TestMigrateJobStoreHealsDriftedIndexes(t *testing.T) {
 func TestPlainMigrateStillFailsOnDrift(t *testing.T) {
 	db := newDriftedStore(t)
 
-	err := flywheel.Migrate(db)
+	err := flywheel.Migrate(t.Context(), db)
 	require.Error(t, err,
 		"plain Migrate must still refuse a drifted store — otherwise the reconcile opt-in guards nothing")
 	assert.Contains(t, err.Error(), "jobs_ready",
