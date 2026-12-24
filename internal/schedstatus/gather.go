@@ -283,17 +283,19 @@ func GatherDB(ctx context.Context, path string) DBInput {
 
 // periodicStatuses projects the flywheel read views into the report's periodic
 // rows. A paused periodic never fires, so it is reported inactive, which is the
-// state the fault line and its repair command are written for. Each row carries the optional next-run / last-enqueue timestamps only when set.
+// state the fault line and its repair command are written for. Each row carries the
+// optional next-run / last-enqueue timestamps only when set, in UTC for the JSON
+// contract.
 func periodicStatuses(views []flywheel.PeriodicView) []PeriodicStatus {
 	out := make([]PeriodicStatus, 0, len(views))
 	for i := range views {
 		v := views[i]
 		ps := PeriodicStatus{Slug: v.Slug, Cron: v.Cron, Active: flynode.Running(v), Present: true}
 		if !v.NextRunAt.IsZero() {
-			ps.NextRun = v.NextRunAt
+			ps.NextRun = v.NextRunAt.UTC()
 		}
 		if v.LastEnqueuedAt != nil && !v.LastEnqueuedAt.IsZero() {
-			ps.LastEnqueue = *v.LastEnqueuedAt
+			ps.LastEnqueue = v.LastEnqueuedAt.UTC()
 		}
 		out = append(out, ps)
 	}
@@ -311,7 +313,7 @@ func runFailures(views []flywheel.FailureView) []RunFailure {
 		v := views[i]
 		f := RunFailure{Kind: v.Kind, ErrorClass: v.ErrorClass, Message: v.ErrorMessage}
 		if !v.FinalizedAt.IsZero() {
-			f.FinalizedAt = v.FinalizedAt.Format(time.RFC3339)
+			f.FinalizedAt = v.FinalizedAt.UTC().Format(time.RFC3339)
 		}
 		out = append(out, f)
 	}
@@ -488,7 +490,7 @@ func fallbackEntry(ctx context.Context, db flywheel.Executor, store string, job 
 		FinishedAt: finalized.UTC().Format(time.RFC3339),
 		Reason:     reason,
 		Error:      errText,
-		At:         finalized.Local(), //nolint:gosmopolitan // the text report prints run times in the host's local zone
+		At:         finalized,
 	}, true
 }
 

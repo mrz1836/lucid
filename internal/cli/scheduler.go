@@ -18,6 +18,7 @@ import (
 	"github.com/mrz1836/lucid/internal/notify"
 	"github.com/mrz1836/lucid/internal/router"
 	"github.com/mrz1836/lucid/internal/schedrun"
+	"github.com/mrz1836/lucid/internal/schedstatus"
 	"github.com/mrz1836/lucid/internal/scheduler"
 	"github.com/mrz1836/lucid/internal/storage"
 	"github.com/mrz1836/lucid/internal/witnessreport"
@@ -34,11 +35,6 @@ const (
 	reconcileFlagSlug   = "slug"
 	reconcileFlagNoFire = "no-fire"
 )
-
-// reconcileTimeLayout formats a re-armed periodic's next run in the human
-// report — minute resolution with the zone named, the same layout
-// `scheduler status` prints its next-run column in, so the two read alike.
-const reconcileTimeLayout = "2006-01-02 15:04 MST"
 
 // The two job stores `reconcile` spans, named in the report and in the `store`
 // field of every re-armed row. They are the same two `scheduler status` inspects,
@@ -349,7 +345,7 @@ func reconcileLines(out reconcileOutput) []string {
 	lines = append(lines, fmt.Sprintf("Re-armed: %d", len(out.Reconciled)))
 	for _, p := range out.Reconciled {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s; next run %s%s",
-			p.Store, p.Slug, wasState(p.WasActive), p.NextRun.Format(reconcileTimeLayout), missedSuffix(p.FiresMissed)))
+			p.Store, p.Slug, wasState(p.WasActive), schedstatus.FormatTime(p.NextRun), missedSuffix(p.FiresMissed)))
 	}
 	return lines
 }

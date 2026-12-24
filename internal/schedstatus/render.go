@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// timeLayout formats a periodic's next-run / last-enqueue timestamps in the
-// human report — local, minute-resolution, calm to scan.
+// timeLayout is the layout [FormatTime] prints a job-store time in —
+// minute-resolution with the zone named, calm to scan.
 const timeLayout = "2006-01-02 15:04 MST"
 
 // TextLines renders the report as the calm, human-first output the command
@@ -160,7 +160,7 @@ func composeFallbackLines(cf ComposeFallbacks) []string {
 		out = append(out, fmt.Sprintf("Recent compose fallbacks: %d in the last %s", len(cf.Entries), window))
 	}
 	for _, e := range cf.Entries {
-		out = append(out, fmt.Sprintf("  %s  %s  %s", fmtTime(e.At), orDash(e.Kind), orDash(e.Reason)))
+		out = append(out, fmt.Sprintf("  %s  %s  %s", FormatTime(e.At), orDash(e.Kind), orDash(e.Reason)))
 	}
 	for _, note := range cf.Notes {
 		out = append(out, "  note: "+note)
@@ -181,7 +181,7 @@ func periodicLine(p PeriodicStatus) string {
 		state = "inactive"
 	}
 	return fmt.Sprintf("  %-24s %-8s cron=%s next=%s last=%s%s",
-		p.Slug, state, orDash(p.Cron), fmtTime(p.NextRun), fmtTime(p.LastEnqueue), noteSuffix(p.Note))
+		p.Slug, state, orDash(p.Cron), FormatTime(p.NextRun), FormatTime(p.LastEnqueue), noteSuffix(p.Note))
 }
 
 // noteSuffix renders " [<note>]" when a periodic carries a classification note,
@@ -250,12 +250,15 @@ func existsMark(exists bool) string {
 	return "MISSING"
 }
 
-// fmtTime renders an optional timestamp, or an em dash when unset.
-func fmtTime(t time.Time) string {
+// FormatTime renders an optional job-store time for a person, in the host's local
+// zone, or an em dash when unset. The job store hands every time back in UTC, so
+// each text surface, `scheduler reconcile` included, prints its times through
+// here; the JSON forms keep UTC.
+func FormatTime(t time.Time) string {
 	if t.IsZero() {
 		return "—"
 	}
-	return t.Format(timeLayout)
+	return t.Local().Format(timeLayout) //nolint:gosmopolitan // a person reads the report in the host's local zone
 }
 
 // orDash returns s, or an em dash when s is empty, so an unset field reads as a

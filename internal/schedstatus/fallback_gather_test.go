@@ -289,8 +289,8 @@ func TestFallbackEntry_SkipsUnreadableJob(t *testing.T) {
 
 // TestGatherFallbacks_EachReason: every fallback-capable kind in each of the
 // three stores surfaces with its daemon label, job kind, store, reason, error,
-// and finalize time — RFC3339 UTC for the contract, the same instant in local
-// time for the render.
+// and finalize time — RFC3339 UTC for the contract, the same instant for the
+// render.
 func TestGatherFallbacks_EachReason(t *testing.T) {
 	now := fallbackNow()
 	dir := t.TempDir()
@@ -334,7 +334,6 @@ func TestGatherFallbacks_EachReason(t *testing.T) {
 		assert.Equal(t, tc.at.UTC().Format(time.RFC3339), e.FinishedAt, tc.jobKind)
 		assert.True(t, strings.HasSuffix(e.FinishedAt, "Z"), "finished_at is UTC: %s", e.FinishedAt)
 		assert.True(t, e.At.Equal(tc.at), "%s: At %s equals the seeded finish %s", tc.jobKind, e.At, tc.at)
-		assert.Equal(t, time.Local, e.At.Location(), "At is local for the text render") //nolint:gosmopolitan // asserts the localization gather performs
 	}
 }
 

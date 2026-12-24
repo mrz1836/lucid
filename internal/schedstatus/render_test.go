@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/mrz1836/lucid/internal/lucidtest"
 )
 
 // TestTextLinesSections asserts the human report carries every required section
@@ -252,9 +254,11 @@ func lineIndex(t *testing.T, lines []string, prefix string) int {
 
 // TestTextLinesComposeFallbacks asserts the human section: a counted header
 // directly after Recent runs and before Host, then one `<time>  <kind>  <reason>`
-// line per entry for every reason — an unknown one verbatim. The provider error
-// detail never reaches the text, and a fallback never reaches the issues block.
+// line per entry, in local time, for every reason — an unknown one verbatim. The
+// provider error detail never reaches the text, and a fallback never reaches the
+// issues block.
 func TestTextLinesComposeFallbacks(t *testing.T) {
+	lucidtest.LocalZone(t, lucidtest.EST())
 	now := fixedNow()
 	entries := []ComposeFallback{
 		fallbackAt("companion", "lucid_companion_morning", "companion-morning", "provider_outage", now.Add(-1*time.Hour)),
@@ -279,14 +283,14 @@ func TestTextLinesComposeFallbacks(t *testing.T) {
 	require.Less(t, header, host, "and before Host")
 
 	want := []string{
-		"  2026-07-16 11:00 UTC  companion-morning  provider_outage",
-		"  2026-07-15 19:00 UTC  companion-night  unusable_reply",
-		"  2026-07-14 12:00 UTC  witness  safety_tripped",
-		"  2026-07-12 12:00 UTC  workout  a_reason_from_the_future",
+		"  2026-07-16 06:00 EST  companion-morning  provider_outage",
+		"  2026-07-15 14:00 EST  companion-night  unusable_reply",
+		"  2026-07-14 07:00 EST  witness  safety_tripped",
+		"  2026-07-12 07:00 EST  workout  a_reason_from_the_future",
 	}
 	require.Equal(t, want, lines[header+1:host], "one line per entry, nothing else in the section")
 	for i, e := range r.ComposeFallbacks.Entries {
-		require.Equal(t, "  "+fmtTime(e.At)+"  "+e.Kind+"  "+e.Reason, want[i], "the time uses the report's timeLayout")
+		require.Equal(t, "  "+FormatTime(e.At)+"  "+e.Kind+"  "+e.Reason, want[i], "the time is printed through FormatTime")
 	}
 
 	out := strings.Join(lines, "\n")
@@ -318,6 +322,7 @@ func TestTextLinesComposeFallbacks_None(t *testing.T) {
 // was found, after the entries when something was — and changes nothing about
 // the verdict, the checks, or the exit code.
 func TestTextLinesComposeFallbacks_Notes(t *testing.T) {
+	lucidtest.LocalZone(t, lucidtest.EST())
 	now := fixedNow()
 	const note = "workout job store at /tmp/synthetic/workout.db is unreadable — " +
 		"compose fallbacks not scanned (file is not a database)"
@@ -350,7 +355,7 @@ func TestTextLinesComposeFallbacks_Notes(t *testing.T) {
 	i = lineIndex(t, lines, "Recent compose fallbacks:")
 	require.Equal(t, []string{
 		"Recent compose fallbacks: 1 in the last 7d",
-		"  2026-07-16 10:00 UTC  companion-night  unusable_reply",
+		"  2026-07-16 05:00 EST  companion-night  unusable_reply",
 		"  note: " + note,
 	}, lines[i:i+3])
 	require.True(t, strings.HasPrefix(lines[i+3], "Host:"))
@@ -426,6 +431,25 @@ func TestReportJSONComposeFallbacks(t *testing.T) {
 	require.NoError(t, json.Unmarshal(doc["compose_fallbacks"], &cf))
 	require.NotContains(t, cf, "notes")
 	require.Contains(t, cf, "entries")
+}
+
+// TestTextLines_PeriodicTimesAreLocal: the job store hands times back in UTC, and
+// the report shows them on the reader's clock — in a periodic's row and in the
+// fault line for one whose cursor is stuck, Engine and companion alike.
+func TestTextLines_PeriodicTimesAreLocal(t *testing.T) {
+	lucidtest.LocalZone(t, lucidtest.EST())
+	now := fixedNow()
+	in := healthyEnabled(now)
+	setTripwireCursor(&in, now.Add(-48*time.Hour))
+	in.CompanionJobs.Periodics[0].NextRun = now.Add(-49 * time.Hour)
+	in.CompanionJobs.Periodics[0].LastEnqueue = now.Add(-73 * time.Hour)
+
+	out := strings.Join(Assemble(in, now).TextLines(), "\n")
+	require.Contains(t, out, "next=2026-07-14 07:00 EST", "the Engine row")
+	require.Contains(t, out, "next=2026-07-14 06:00 EST last=2026-07-13 06:00 EST", "the companion row")
+	require.Contains(t, out, "stuck at 2026-07-14 07:00 EST", "the Engine fault line")
+	require.Contains(t, out, "stuck at 2026-07-14 06:00 EST", "the companion fault line")
+	require.NotContains(t, out, " UTC")
 }
 
 // marshalDoc marshals a report and decodes its top level into raw sections, so a

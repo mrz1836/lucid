@@ -227,8 +227,8 @@ type JobStorePath struct {
 // line; JobKind is the raw job kind, which tells a morning backstop apart from
 // the primary send; Store is the job store it was read from, named as in
 // job_stores. FinishedAt is the finalize time in RFC3339 UTC for the machine
-// contract, while At carries the same instant in local time for ordering and the
-// text render — it is never marshaled. Error is the provider error chain the
+// contract, while At carries the same instant for ordering and the text render —
+// it is never marshaled. Error is the provider error chain the
 // marker recorded; it is reported in JSON only.
 type ComposeFallback struct {
 	Kind       string    `json:"kind"`
@@ -584,7 +584,7 @@ func classifyEnginePeriodic(rep *DBReport, exp engineExpectation, now time.Time)
 			Name:  name,
 			State: Error,
 			Detail: fmt.Sprintf("%s (%s) is active but its next run is stuck at %s — nothing is advancing it; %s",
-				exp.label, exp.slug, p.NextRun.Format(timeLayout), remedy(cmdReconcile, exp.slug)),
+				exp.label, exp.slug, FormatTime(p.NextRun), remedy(cmdReconcile, exp.slug)),
 		}}
 	default:
 		return nil
@@ -672,7 +672,7 @@ func classifyCompanionPeriodic(rep *DBReport, slug, label string, now time.Time)
 			Name:  name,
 			State: Error,
 			Detail: fmt.Sprintf("%s (%s) is active but its next run is stuck at %s — nothing is advancing it; %s",
-				label, slug, p.NextRun.Format(timeLayout), remedy(cmdReconcile, slug)),
+				label, slug, FormatTime(p.NextRun), remedy(cmdReconcile, slug)),
 		}}
 	default:
 		return nil
