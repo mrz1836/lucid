@@ -2398,6 +2398,10 @@ clear error naming it. A binary owned by another installer (`go install`'s
 `~/go/bin`, or a Homebrew prefix) is refused rather than overwritten. Also
 available as `lucid upgrade`.
 
+A running scheduler daemon stays on the old version until it restarts. Stop it
+before the update and start it after
+([Upgrading with the scheduler installed](install.md#upgrading-with-the-scheduler-installed)).
+
 When an update fails (a release lookup, download or checksum failure, a refused
 install, or an install directory that isn't writable), `update` prints one line
 to stderr, `lucid: update: <reason>`, carrying the updater's own message, and
@@ -2648,8 +2652,16 @@ not a parked one. A paused periodic never fires, so it is shown as inactive.
 **After an upgrade, restart the daemon first.** `status` never migrates a job
 store, and a new `lucid` can need columns an older one did not create. Until the
 daemon restarts, the report says *schema is behind this lucid — restart the
-scheduler daemon to migrate it* for that store, and exits `error`. A leftover
-companion store while the companion is disabled is noted but is not a fault.
+scheduler daemon to migrate it* for that store, and exits `error`. For a store
+`lucid` v0.46.2 or older created, which this version can't migrate, it says to move
+the store away instead
+([Upgrading with the scheduler installed](install.md#upgrading-with-the-scheduler-installed)).
+A leftover companion store while the companion is disabled is noted but is not a
+fault.
+
+**Times.** The text report prints a job store's times (next run, last enqueue, a
+fallback's finish) in the host's local zone. `--json` gives them in RFC3339 UTC:
+`next_run`, `last_enqueue`, `finalized_at`, and `finished_at`.
 
 | Flag | Effect |
 |------|--------|
@@ -2896,7 +2908,7 @@ held back is never sent.
 | `--no-fire` | Re-arm without delivering the missed occurrence: the cursor is reset forward and the next send is the next scheduled one. |
 | `--db <path>` | Path to the **Engine** job store — unchanged. Same resolution as `run`: flag → `LUCID_SCHEDULER_DB` → the default under the OS user-config dir. |
 | `--companion-db <path>` | Path to the **companion** job store. Same resolution as [`status`](#scheduler-status)'s flag of the same name: flag → `LUCID_COMPANION_DB` → the default under the OS user-config dir. |
-| `--json` | Emit `{stores: [{name, path}], reconciled: [{store, slug, was_active, next_run, fires_missed}], scanned}`. |
+| `--json` | Emit `{stores: [{name, path}], reconciled: [{store, slug, was_active, next_run, fires_missed}], scanned}`. `next_run` is RFC3339 in UTC; the text output prints it in the host's local zone. |
 
 `--db` still means the Engine store and nothing else, so no existing invocation
 changes behavior — a command that repaired the Engine before repairs the Engine
@@ -2914,7 +2926,11 @@ and the command still succeeds. Passing `--companion-db` explicitly changes that
 you named that target, so a missing file there is an error, exactly as it is for
 `--db`.
 
-**Safe to run any time.** It is idempotent — running it when nothing is parked
+**After an upgrade, restart the daemon first.** `reconcile` migrates the stores it
+opens, and a daemon still running the older `lucid` can misread a migrated store
+([Upgrading with the scheduler installed](install.md#upgrading-with-the-scheduler-installed)).
+
+**Safe to repeat.** It is idempotent — running it when nothing is parked
 changes nothing and reports nothing re-armed. It never creates a duplicate
 periodic, never edits a cron expression, never moves a healthy periodic's next
 run, and never touches a slug outside the table above. It sends nothing itself:

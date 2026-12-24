@@ -67,6 +67,32 @@ shared `NO_UPDATE_CHECK` / `CI`). A binary owned by another installer (`go insta
 `~/go/bin`, a Homebrew prefix) is refused rather than overwritten. See
 [`commands.md`](commands.md#update) for the full flag set.
 
+### Upgrading with the scheduler installed
+
+If the [supervised scheduler](commands.md#scheduler-install) runs on this machine,
+stop it before you update and start it after:
+
+```sh
+launchctl bootout gui/$(id -u)/com.lucid.scheduler
+lucid update
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lucid.scheduler.plist
+lucid scheduler status
+```
+
+`lucid update` replaces the binary, not the daemon already running. The first
+`lucid scheduler run` or `lucid scheduler reconcile` of the new version migrates the
+job stores, and an older daemon still running on them can misread the migrated times
+and send early or twice. If you run `lucid scheduler run` yourself, stop it and start
+it again the same way.
+
+A job store from v0.46.2 or older can't be migrated: the daemon, `reconcile`, and
+`status` say so. Stop the scheduler, move the job stores that `lucid scheduler status`
+lists out of their folder with their `-wal` and `-shm` files, and start it again. The
+daemon creates new ones from your configuration, but does not catch up on a send that
+came due while it was stopped.
+
+To go back to an older version, move the job stores away the same way.
+
 ## Verify the install
 
 ```sh

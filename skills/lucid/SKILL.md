@@ -123,7 +123,7 @@ conversational verbs; the rest are reached by their documented CLI forms:
 | `lucid restore` | Rebuild a Ledger from a backup archive; destructive-adjacent and deliberately CLI-only. |
 | `lucid secret` | Maintain a names-only catalog of hush secret handles (`add`/`list`/`note`/`remove`) — a handle and an optional note, never a value; `note` amends a live handle's note in place (or removes it with `--clear`), keeping its creation time, and the catalog has no reveal, fetch, or storage path. An operational/config verb reached by its CLI form. |
 | `lucid init` | Scaffold the `~/.lucid/` Ledger tree. |
-| `lucid update` | Self-update lucid in place from a GitHub release (alias: `upgrade`). |
+| `lucid update` | Self-update lucid in place from a GitHub release (alias: `upgrade`). With the scheduler installed, stop it first and start it after ([how](../../docs/usage/install.md#upgrading-with-the-scheduler-installed)). |
 | `lucid version` | Print lucid build metadata. |
 | `lucid completion` | Generate the autocompletion script for the specified shell. |
 | `lucid serve` | Drive the interactive `/checkin` flow over a stdin/JSON protocol. |
