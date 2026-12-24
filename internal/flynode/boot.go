@@ -145,7 +145,7 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	// it: the store is left whole, and the stop is the clean drain that node.Run
 	// reports, not a failed boot.
 	if err = MigrateJobStore(context.WithoutCancel(ctx), db); err != nil {
-		return fmt.Errorf("%s: migrate job db: %w", cfg.Pkg, err)
+		return fmt.Errorf("%s: migrate job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
 	if err = cfg.Store.ScaffoldEngine(); err != nil {
 		return fmt.Errorf("%s: scaffold engine: %w", cfg.Pkg, err)

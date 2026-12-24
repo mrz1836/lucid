@@ -171,7 +171,10 @@ behavior. With the companion disabled its store is skipped; with the companion
 enabled but its store absent the line names it and the pass still succeeds,
 unless --companion-db pointed at it explicitly.
 
-It is safe to run any time: idempotent, it creates no periodic, edits no cron
+After an upgrade, restart the daemon first: this command migrates the job stores,
+and a daemon still running the older lucid can misread them.
+
+It is safe to repeat: idempotent, it creates no periodic, edits no cron
 expression, moves no healthy periodic's next run, and sends nothing itself.`,
 		Args: cobra.NoArgs,
 		Example: `  # Repair everything parked, in both stores.

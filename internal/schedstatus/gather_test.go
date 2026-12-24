@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/storage"
 )
@@ -99,10 +100,23 @@ func TestGatherDB_OutdatedStoreIsNamedNotRead(t *testing.T) {
 	before := fileSHA256(t, path)
 
 	in := GatherDB(context.Background(), path)
-	assert.True(t, in.Outdated)
+	assert.Equal(t, schemaBehind, in.Outdated)
 	assert.Empty(t, in.Err)
 	assert.Empty(t, in.Periodics)
 	assert.Equal(t, before, fileSHA256(t, path), "the report never migrates a store")
+}
+
+// TestGatherDB_StoreTooOldToMigrate: restarting the daemon does not help a store
+// with no recorded schema version, so the advice is the one the daemon fails with.
+func TestGatherDB_StoreTooOldToMigrate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flywheel.db")
+	seedJobDB(t, path)
+	db, sqlDB := lucidtest.JobDB(t, path)
+	lucidtest.UnversionJobStore(t, db)
+	require.NoError(t, sqlDB.Close())
+
+	in := GatherDB(context.Background(), path)
+	assert.Equal(t, flynode.ErrJobStoreTooOld.Error(), in.Outdated)
 }
 
 // TestGatherDB_PausedPeriodicReadsInactive: a paused periodic never fires, so it

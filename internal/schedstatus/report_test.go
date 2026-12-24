@@ -208,7 +208,7 @@ func verdictMatrixCases(now time.Time) []verdictCase {
 			name: "outdated engine DB is an error",
 			build: func() Inputs {
 				in := healthyEnabled(now)
-				in.Engine = DBInput{Path: "/var/lucid/flywheel.db", Outdated: true}
+				in.Engine = DBInput{Path: "/var/lucid/flywheel.db", Outdated: schemaBehind}
 				return in
 			},
 			verdict: Error,
@@ -217,7 +217,7 @@ func verdictMatrixCases(now time.Time) []verdictCase {
 			name: "outdated companion DB while enabled is an error",
 			build: func() Inputs {
 				in := healthyEnabled(now)
-				in.CompanionJobs = DBInput{Path: "/var/lucid/companion.db", Outdated: true}
+				in.CompanionJobs = DBInput{Path: "/var/lucid/companion.db", Outdated: schemaBehind}
 				return in
 			},
 			verdict: Error,
@@ -228,7 +228,7 @@ func verdictMatrixCases(now time.Time) []verdictCase {
 				// The warn is the disabled companion; restarting the daemon would
 				// not migrate a store nothing opens.
 				in := healthyDisabled(now)
-				in.CompanionJobs = DBInput{Path: "/var/lucid/companion.db", Outdated: true}
+				in.CompanionJobs = DBInput{Path: "/var/lucid/companion.db", Outdated: schemaBehind}
 				return in
 			},
 			verdict: Warn,

@@ -188,13 +188,13 @@ type RunSummary struct {
 // DBInput is the gathered state of one disposable job DB, handed to [Assemble].
 // At most one of the failure conditions may hold: Err is non-empty when the DB
 // could not be opened or read (malformed/locked), Missing is true when the file
-// does not exist, Outdated is true when its schema is older than this binary, and otherwise the DB was read cleanly and Periodics/Failures
-// carry its contents. The gatherer never panics on a missing DB — it sets
+// does not exist, Outdated says what to do about a schema older than this binary,
+// and otherwise the DB was read cleanly and Periodics/Failures carry its contents. The gatherer never panics on a missing DB — it sets
 // Missing and lets [Assemble] classify it.
 type DBInput struct {
 	Path      string
 	Missing   bool
-	Outdated  bool
+	Outdated  string
 	Err       string
 	Periodics []PeriodicStatus
 	Failures  []RunFailure
@@ -458,15 +458,15 @@ func classifyDB(in DBInput, name string, required bool) (DBReport, []Check) {
 			State:  Error,
 			Detail: fmt.Sprintf("%s job store at %s is unreadable: %s", name, in.Path, in.Err),
 		}}
-	case in.Outdated && required:
+	case in.Outdated != "" && required:
 		rep.State = Error
-		rep.Detail = schemaBehind
+		rep.Detail = in.Outdated
 		return rep, []Check{{
 			Name:   name + ".db",
 			State:  Error,
-			Detail: fmt.Sprintf("%s job store at %s: %s", name, in.Path, schemaBehind),
+			Detail: fmt.Sprintf("%s job store at %s: %s", name, in.Path, in.Outdated),
 		}}
-	case in.Outdated:
+	case in.Outdated != "":
 		rep.State = Unknown
 		rep.Detail = "left by an older lucid (companion disabled)"
 		return rep, nil

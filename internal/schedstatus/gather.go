@@ -262,7 +262,7 @@ func GatherDB(ctx context.Context, path string) DBInput {
 		return in
 	}
 	if len(drift) > 0 {
-		in.Outdated = true
+		in.Outdated = outdated(ctx, db).Error()
 		return in
 	}
 
@@ -436,6 +436,16 @@ func explainScanError(ctx context.Context, db flywheel.Executor, err error) erro
 	drift, ierr := flywheel.InspectSchema(ctx, db)
 	if ierr != nil || len(drift) == 0 {
 		return err
+	}
+	return outdated(ctx, db)
+}
+
+// outdated says what to do about a store whose schema is behind this binary. A
+// store with no recorded schema version is one the daemon cannot migrate, so
+// restarting it would not help.
+func outdated(ctx context.Context, db flywheel.Executor) error {
+	if v, err := flywheel.SchemaVersion(ctx, db); err == nil && v == 0 {
+		return flynode.ErrJobStoreTooOld
 	}
 	return errSchemaBehind
 }
