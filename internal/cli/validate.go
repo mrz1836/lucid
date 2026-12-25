@@ -42,8 +42,8 @@ type validateJSON struct {
 
 // newValidateCmd wires `lucid validate` (claude-code-workflow.md; ADR-0008):
 // the read-only verification sweep. It runs the S-7 public-boundary, S-8
-// diagnostic-language, sanctuary, doc-link, Ledger-schema, people-redirect and
-// anchors checks and exits non-zero if any error-severity gate is breached. It writes nothing —
+// diagnostic-language, sanctuary, doc-link, Ledger-schema, people-redirect,
+// anchors and chain checks and exits non-zero if any error-severity gate is breached. It writes nothing —
 // neither the repo nor the Ledger is mutated (the Ledger is not even
 // scaffolded).
 func newValidateCmd() *cobra.Command {
@@ -250,3 +250,7 @@ func (l ledgerAdapter) ReadAnchorsErr() (engine.AnchorLog, error) { return l.a.R
 func (l ledgerAdapter) ReadAnchorEventsErr() (engine.AnchorEventLog, error) {
 	return l.a.ReadAnchorEvents()
 }
+
+// ReadChainRawErr returns chain.json's bytes and their read error; a missing
+// file surfaces as the storage error wrapping fs.ErrNotExist.
+func (l ledgerAdapter) ReadChainRawErr() ([]byte, error) { return l.a.ReadChainRaw() }

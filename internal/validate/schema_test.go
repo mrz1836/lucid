@@ -60,6 +60,11 @@ type fakeLedger struct {
 	identityErr     error
 	identityIDs     []string
 	badIdentity     map[string]bool
+	// chainRaw is chain.json's bytes, read only when non-nil — the zero
+	// value is a Ledger without the file — and chainErr forces a read
+	// failure.
+	chainRaw []byte
+	chainErr error
 }
 
 func (f *fakeLedger) Home() string { return f.home }
@@ -109,6 +114,16 @@ func (f *fakeLedger) ReadAnchorsErr() (engine.AnchorLog, error) {
 
 func (f *fakeLedger) ReadAnchorEventsErr() (engine.AnchorEventLog, error) {
 	return f.events, f.eventsErr
+}
+
+func (f *fakeLedger) ReadChainRawErr() ([]byte, error) {
+	switch {
+	case f.chainErr != nil:
+		return nil, f.chainErr
+	case f.chainRaw == nil:
+		return nil, fmt.Errorf("storage: read chain.json: %w", fs.ErrNotExist)
+	}
+	return f.chainRaw, nil
 }
 
 func (f *fakeLedger) ListIdentityEventIDs() ([]string, error) { return f.identityIDs, nil }

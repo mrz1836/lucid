@@ -419,6 +419,8 @@ func (s personLedgerSource) ReadAnchorEventsErr() (engine.AnchorEventLog, error)
 	return s.a.ReadAnchorEvents()
 }
 
+func (s personLedgerSource) ReadChainRawErr() ([]byte, error) { return s.a.ReadChainRaw() }
+
 // PersonRedirect returns the redirect_to of one person record, backing the
 // redirect-graph check; an unreadable/absent record resolves to "".
 func (s personLedgerSource) PersonRedirect(key string) (string, error) {
