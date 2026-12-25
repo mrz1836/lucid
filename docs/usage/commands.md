@@ -562,15 +562,16 @@ error-budget line — the count, then each excuse as its date, link key and
 reason, oldest first:
 
 ```text
-Excused (30 days): 2 — 2026-12-20 stretch (travel); 2026-12-22 stretch (guest room).
+Excused (30 days): 3 — 2026-12-02 stretch (travel); 2026-12-03 stretch (travel); 2026-12-20 stretch (guest room).
 ```
 
 `--json` carries the same summary as `excused_30d`:
 
 ```json
-"excused_30d": {"count": 2, "reasons": [
-  {"date": "2026-12-20", "link": "stretch", "reason": "travel"},
-  {"date": "2026-12-22", "link": "stretch", "reason": "guest room"}
+"excused_30d": {"count": 3, "reasons": [
+  {"date": "2026-12-02", "link": "stretch", "reason": "travel"},
+  {"date": "2026-12-03", "link": "stretch", "reason": "travel"},
+  {"date": "2026-12-20", "link": "stretch", "reason": "guest room"}
 ]}
 ```
 
