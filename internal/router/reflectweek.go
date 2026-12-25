@@ -308,20 +308,64 @@ func (r *Router) gatePattern(ctx context.Context, c reflection.DeepDiveCandidate
 // bundle's projections (never recomputed — identity.md: the Mirror copies
 // projection numbers). The weekly volume totals sum the per-day rows the bundle
 // already carries from the sanctioned `/day` join, exactly as `lucid stats`
-// totals them.
+// totals them. The per-link block follows, copied from the same Metrics
+// projection (weekLinkLines).
 func weekNumbers(b WeekBundle) []string {
 	var rawTotal, obsTotal int
 	for _, d := range b.Stats {
 		rawTotal += d.RawEntries
 		obsTotal += d.Observations
 	}
-	return []string{
+	return append([]string{
 		fmt.Sprintf("current streak: %d day(s)", b.Metrics.CurrentStreak),
 		fmt.Sprintf("longest streak: %d day(s)", b.Metrics.LongestStreak),
 		fmt.Sprintf("raw entries this week: %d", rawTotal),
 		fmt.Sprintf("body signals this week: %d", obsTotal),
 		fmt.Sprintf("accepted insights in window: %d", len(b.AcceptedInsights)),
+	}, weekLinkLines(b.Metrics.Links)...)
+}
+
+// weekLinkLines renders the metrics per-link block for the weekly reflection
+// (usage/weekly-reflection.md §"The week bundle"): one line per row with its
+// done / floor / skipped / excused counts and per-link adherence — excused days
+// labeled as deliberate and reasoned, never as misses, so Retro analysis does
+// not read them as drift — then one line per excuse with its date and reason
+// (reasons stay in this private reflection; the witness report sees counts
+// only), then one Retro watch-out per link over the chain's excuse budget.
+func weekLinkLines(rows []engine.LinkWindow) []string {
+	lines := make([]string, 0, len(rows))
+	for _, w := range rows {
+		label := "link " + w.Key
+		if !w.InChain {
+			label += " (no longer in the chain)"
+		}
+		prefix := fmt.Sprintf("%s, last %d days: ", label, engine.LinkWindowDays)
+		if w.Recorded == 0 {
+			lines = append(lines, prefix+"no recorded days")
+			continue
+		}
+		line := prefix + fmt.Sprintf("done %d, floor %d, skipped %d, excused %d", w.Done, w.Floor, w.Skipped, w.Excused)
+		if w.Excused > 0 {
+			line += " (deliberate, with a reason — not misses)"
+		}
+		if w.Adherence == nil {
+			line += "; adherence n/a"
+		} else {
+			line += "; adherence " + percent(*w.Adherence)
+		}
+		lines = append(lines, line)
 	}
+	for _, w := range rows {
+		for _, e := range w.Excuses {
+			lines = append(lines, "excused "+w.Key+" "+excuseDated(e.Date, e.Reason))
+		}
+	}
+	for _, w := range rows {
+		if w.ExcuseBudget != nil && w.ExcuseBudget.Over {
+			lines = append(lines, excuseBudgetLine(w.Key, *w.ExcuseBudget))
+		}
+	}
+	return lines
 }
 
 // toDeepEntries maps the bundle's raw digest to the agent's citable-entry view.

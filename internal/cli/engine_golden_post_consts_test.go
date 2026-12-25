@@ -62,3 +62,20 @@ const (
   ],
 `
 )
+
+// Day view additions over the same Ledger: the Links: line that follows the
+// Engine: line, in chain order. `day --json` already carried the record's links
+// map, so it stays exact.
+const (
+	// engGoldenDayFullHumanAdded: the Links: line `day 2026-12-10` gained.
+	engGoldenDayFullHumanAdded = `Links: read done, stretch done, lights-out done
+`
+
+	// engGoldenDayFloorHumanAdded: the Links: line `day 2026-12-11` gained.
+	engGoldenDayFloorHumanAdded = `Links: read done, stretch floor, lights-out skipped
+`
+
+	// engGoldenDaySkipHumanAdded: nothing — a skip record has no link states, so
+	// `day 2026-12-14` prints no Links: line and reads exactly as frozen.
+	engGoldenDaySkipHumanAdded = ``
+)

@@ -37,7 +37,8 @@ func (r *Router) DayView(dateArg string, now time.Time) (DayViewResult, error) {
 	if err := r.prepareEngine(); err != nil {
 		return DayViewResult{}, err
 	}
-	if err := r.chainRuleRefusal(); err != nil {
+	chainKeys, err := r.dayChainKeys()
+	if err != nil {
 		return DayViewResult{}, err
 	}
 
@@ -57,7 +58,7 @@ func (r *Router) DayView(dateArg string, now time.Time) (DayViewResult, error) {
 		lines := []string{fmt.Sprintf("No record for %s.", date)}
 		return DayViewResult{Date: date, Empty: true, View: view, Lines: lines}, nil
 	}
-	lines := dayLines(date, view)
+	lines := dayLines(date, view, chainKeys)
 	if note, err := r.noLocationNote(date, view); err != nil {
 		return DayViewResult{}, err
 	} else if note != "" {
@@ -105,18 +106,25 @@ func dayHasWeather(view storage.DayView) bool {
 	})
 }
 
-// chainRuleRefusal reads chain.json and returns only a broken excused-link
-// rule (error-states.md Ex-11): the day view refuses a chain the loader
-// refuses, so `lucid day` names the rule like the other verbs that load the
-// chain. Any other read failure — a missing or unparseable file — stays the
-// rollover fallback's concern and returns nil.
-func (r *Router) chainRuleRefusal() error {
-	_, err := r.store.ReadChainConfig()
+// dayChainKeys reads chain.json for the day view: the current link keys, in
+// chain order, that the `Links:` line lists first. It returns a broken
+// excused-link rule (error-states.md Ex-11) as the refusal, so `lucid day`
+// names the rule like the other verbs that load the chain. Any other read
+// failure — a missing or unparseable file — stays the rollover fallback's
+// concern: it returns no keys and no error, and the `Links:` line then lists
+// the record's keys sorted.
+func (r *Router) dayChainKeys() ([]string, error) {
+	chain, err := r.store.ReadChainConfig()
+	if err == nil {
+		return chain.LinkKeys(), nil
+	}
 	var rule *engine.ChainRuleError
 	if errors.As(err, &rule) {
-		return rule
+		return nil, rule
 	}
-	return nil
+	// A missing or unparseable chain.json is the rollover fallback's case, not
+	// a day-view failure.
+	return nil, nil
 }
 
 // logicalRolloverMin resolves the rollover boundary, in minutes since local
@@ -160,12 +168,16 @@ func resolveDayArg(arg string, now time.Time, rolloverMin int) (string, error) {
 }
 
 // dayLines renders the joined day view as deterministic, inventory-only lines:
-// the engine record's practice facts, the observation events, and the raw
-// entry ids — no adherence theater, no evaluative language.
-func dayLines(date string, view storage.DayView) []string {
+// the engine record's practice facts and its link states (chainKeys orders
+// them), the observation events, and the raw entry ids — no adherence theater,
+// no evaluative language.
+func dayLines(date string, view storage.DayView, chainKeys []string) []string {
 	lines := []string{fmt.Sprintf("Day %s", date)}
 	if view.EngineDay != nil {
 		lines = append(lines, engineDayLine(*view.EngineDay))
+		if l := dayLinksLine(*view.EngineDay, chainKeys); l != "" {
+			lines = append(lines, l)
+		}
 	}
 	obs := view.Obs.Lines()
 	if len(obs) > 0 {
@@ -217,4 +229,45 @@ func engineDayLine(rec engine.DayRecord) string {
 		parts = append(parts, fmt.Sprintf("capacity %d", rec.Capacity))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// dayLinksLine renders a folded day record's link states as one inventory line
+// (usage/commands.md §day): each link and its recorded state, the current
+// chain's links first in chain order, then any key no longer in the chain,
+// sorted. An excused link carries its reason in parentheses. The record is read
+// as written, never re-scored against the current chain, so a past excuse
+// always reads as excused. A record with no link states — a skip record —
+// renders no line ("").
+func dayLinksLine(rec engine.DayRecord, chainKeys []string) string {
+	if len(rec.Links) == 0 {
+		return ""
+	}
+	order := make([]string, 0, len(rec.Links))
+	listed := make(map[string]bool, len(rec.Links))
+	for _, k := range chainKeys {
+		if _, ok := rec.Links[k]; ok && !listed[k] {
+			order = append(order, k)
+			listed[k] = true
+		}
+	}
+	rest := make([]string, 0, len(rec.Links))
+	for k := range rec.Links {
+		if !listed[k] {
+			rest = append(rest, k)
+		}
+	}
+	slices.Sort(rest)
+	order = append(order, rest...)
+
+	parts := make([]string, 0, len(order))
+	for _, k := range order {
+		part := k + " " + rec.Links[k]
+		if rec.Links[k] == engine.StatusExcused {
+			if reason := proseReason(rec.Excuses[k]); reason != "" {
+				part += " (" + reason + ")"
+			}
+		}
+		parts = append(parts, part)
+	}
+	return "Links: " + strings.Join(parts, ", ")
 }

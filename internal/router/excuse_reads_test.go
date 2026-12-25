@@ -267,6 +267,82 @@ func TestStatusExcusedLine(t *testing.T) {
 	})
 }
 
+// dayViewLines reads `lucid day <date>` through the router.
+func dayViewLines(t *testing.T, r *Router, date string) DayViewResult {
+	t.Helper()
+	res, err := r.DayView(date, excuseReadsNow().Add(48*time.Hour))
+	require.NoError(t, err)
+	return res
+}
+
+// linksLineOf returns the day view's Links: line, checking it follows the
+// Engine: line, or "" when the view has none.
+func linksLineOf(t *testing.T, lines []string) string {
+	t.Helper()
+	for i, l := range lines {
+		if strings.HasPrefix(l, "Links: ") {
+			require.Positive(t, i)
+			assert.True(t, strings.HasPrefix(lines[i-1], "Engine: "), "Links: follows the Engine: line")
+			return l
+		}
+	}
+	return ""
+}
+
+// TestDayLinksLine covers the day view's Links: line: each link's state in
+// chain order, then any key no longer in the chain, an excused link's reason in
+// parentheses, no line for a skip record, and the record's excuses under
+// --json.
+func TestDayLinksLine(t *testing.T) {
+	t.Run("chain_order", func(t *testing.T) {
+		r, _, _ := excuseReadsRouter(t, nil)
+		assert.Equal(t, "Links: read done, stretch skipped, lights-out floor",
+			linksLineOf(t, dayViewLines(t, r, "2026-12-02").Lines), "chain order, not key order")
+	})
+
+	t.Run("retired_link", func(t *testing.T) {
+		r, a, _ := excuseReadsRouter(t, nil)
+		chain := excuseTestChain()
+		chain.Links = []engine.Link{chain.Links[0], chain.Links[2]} // stretch leaves the chain
+		require.NoError(t, a.WriteChainConfig(chain))
+		assert.Equal(t, "Links: read done, lights-out floor, stretch skipped",
+			linksLineOf(t, dayViewLines(t, r, "2026-12-02").Lines), "a key no longer in the chain follows, sorted")
+	})
+
+	t.Run("excuse_reason", func(t *testing.T) {
+		r, _, _ := excuseReadsRouter(t, nil)
+		assert.Equal(t, "Links: read done, stretch excused (guest room), lights-out skipped",
+			linksLineOf(t, dayViewLines(t, r, "2026-12-04").Lines))
+	})
+
+	t.Run("skip_record_no_line", func(t *testing.T) {
+		r, _, _ := excuseReadsRouter(t, nil)
+		_, err := r.Closeout(CloseoutRequest{Now: atUTC(2026, 12, 6, 22, 0), Skip: true})
+		require.NoError(t, err)
+		res := dayViewLines(t, r, "2026-12-06")
+		assert.Contains(t, res.Lines, "Engine: missed, mode green")
+		assert.Empty(t, linksLineOf(t, res.Lines), "a skip record has no link states, so no Links: line")
+	})
+
+	t.Run("json_carries_excuses", func(t *testing.T) {
+		r, _, _ := excuseReadsRouter(t, nil)
+		res := dayViewLines(t, r, "2026-12-04")
+		require.NotNil(t, res.View.EngineDay)
+		assert.Equal(t, map[string]string{"stretch": "guest room"}, res.View.EngineDay.Excuses)
+		// `day --json` emits the view with the folded record under EngineDay.
+		raw, err := json.Marshal(res.View.EngineDay)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"excuses":{"stretch":"guest room"}`)
+		assert.Contains(t, string(raw), `"stretch":"excused"`)
+
+		plain := dayViewLines(t, r, "2026-12-02")
+		require.NotNil(t, plain.View.EngineDay)
+		raw, err = json.Marshal(plain.View.EngineDay)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), `"excuses"`, "a day with no excuse carries no excuses map")
+	})
+}
+
 // mustJSON re-encodes a decoded JSON object for a JSONEq comparison.
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()

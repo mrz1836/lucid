@@ -308,11 +308,16 @@ func engGoldenAssert(t *testing.T, pins []engGoldenPin) {
 // engGoldenPreservedAdditions maps each frozen golden whose surface is meant to
 // gain content to the exact bytes it gains (pinned in
 // engine_golden_post_consts_test.go). Every golden not named here is compared
-// exactly. The metrics surfaces gained the per-link block for every Ledger.
+// exactly. The metrics surfaces gained the per-link block for every Ledger;
+// the day view gained a Links: line for a day with link states (a skip record
+// has none, so its addition is empty and it still reads exactly).
 func engGoldenPreservedAdditions() map[string]string {
 	return map[string]string{
-		"engGoldenMetricsHuman": engGoldenMetricsHumanAdded,
-		"engGoldenMetricsJSON":  engGoldenMetricsJSONAdded,
+		"engGoldenMetricsHuman":  engGoldenMetricsHumanAdded,
+		"engGoldenMetricsJSON":   engGoldenMetricsJSONAdded,
+		"engGoldenDayFullHuman":  engGoldenDayFullHumanAdded,
+		"engGoldenDayFloorHuman": engGoldenDayFloorHumanAdded,
+		"engGoldenDaySkipHuman":  engGoldenDaySkipHumanAdded,
 	}
 }
 
