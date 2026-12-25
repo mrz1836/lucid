@@ -1,0 +1,339 @@
+package cli
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mrz1836/lucid/internal/engine"
+)
+
+// The engine characterization goldens freeze, byte for byte, everything a Ledger
+// with no excused links shows today: every close-out, backfill, skip and amend
+// ack and --json receipt, the day records on disk, chain.json and status.json,
+// and the status, metrics and day read surfaces. They are written against the
+// code as it stands, so a later change to the close-out grammar or the read
+// surfaces can prove that a Ledger it never touched still reads the same.
+//
+// The golden constants live in engine_golden_consts_test.go, which is never
+// edited after it lands: a later change that moves any of those bytes is a
+// behavior change, not a stale golden. A surface that is meant to gain content
+// pins its additions in a separate file and keeps every frozen line.
+//
+// The Ledger is built entirely through the CLI with a pinned clock and a
+// synthetic three-link chain (read is the survival link, then stretch and
+// lights-out), written over the scaffolded default as the sanctioned hand-edit.
+// The same Ledger is built twice: once printing the human acks and once printing
+// the --json receipts. A flag that only changes the output must not change what
+// lands on disk, so both builds are held to the same Ledger and read goldens.
+//
+// Every captured output is a transcript (exit code, stdout, stderr) with the
+// Ledger's temp path replaced by $LUCID_HOME. Day records are pinned as a
+// relative-path → sha256 listing. Every read is followed by a check that the
+// Ledger bytes did not move.
+//
+// The file is self-contained: it relies only on the cobra root (runRoot), the
+// clock seam (withClock), an isolated LUCID_HOME (isolatedHome) and
+// LUCID_REFUSE_REAL_HOME=1.
+
+// engGoldenPin is one pinned surface: the golden constant's name, its frozen
+// bytes, and the bytes this run produced.
+type engGoldenPin struct {
+	name string
+	want string
+	got  string
+}
+
+// engGoldenWrite is one Ledger write the build runs: the clock instant, the
+// arguments, and the goldens for its human ack and its --json receipt.
+type engGoldenWrite struct {
+	at       time.Time
+	args     []string
+	ackName  string
+	ack      string
+	jsonName string
+	json     string
+}
+
+// engGoldenAt is an instant in the fixed golden month (December 2026, UTC).
+func engGoldenAt(day, hour, minute int) time.Time {
+	return time.Date(2026, time.December, day, hour, minute, 0, 0, time.UTC)
+}
+
+// engGoldenEnv isolates the run: a fresh Ledger under t.TempDir, the real-home
+// refusal, no update check, no provenance inherited from the caller's env, and
+// the host zone pinned to UTC.
+func engGoldenEnv(t *testing.T) string {
+	t.Helper()
+	t.Setenv("LUCID_REFUSE_REAL_HOME", "1")
+	t.Setenv("LUCID_NO_UPDATE_CHECK", "1")
+	for _, k := range []string{"LUCID_SOURCE", "LUCID_HARNESS", "LUCID_AGENT", "LUCID_MODEL", "LUCID_CHANNEL", "LUCID_THREAD"} {
+		t.Setenv(k, "")
+	}
+	engGoldenPinHostZone(t)
+	return isolatedHome(t)
+}
+
+// engGoldenPinHostZone pins the host zone to UTC until the test ends. `lucid
+// day` groups a day's raw entries in the host clock's zone rather than the clock
+// seam's, so without the pin the entries a day lists would depend on the
+// machine's zone. No test in this package runs in parallel, so the swap is safe.
+//
+//nolint:gosmopolitan // the day view reads its grouping zone from the host clock, so the golden pins it to UTC
+func engGoldenPinHostZone(t *testing.T) {
+	t.Helper()
+	prev := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = prev })
+}
+
+// engGoldenRun executes one lucid command and returns its normalized transcript.
+func engGoldenRun(t *testing.T, home string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := runRoot(t, BuildInfo{Version: "dev"}, args...)
+	s := fmt.Sprintf("exit %d\n--- stdout\n%s--- stderr\n%s", exitCodeForError(err), stdout, stderr)
+	return strings.ReplaceAll(s, home, "$LUCID_HOME")
+}
+
+// engGoldenFile reads one Ledger file verbatim, keyed by its slash-separated
+// path relative to home.
+func engGoldenFile(t *testing.T, home, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+	require.NoError(t, err)
+	return string(b)
+}
+
+// engGoldenTree hashes every file under root, keyed by slash-separated path
+// relative to home.
+func engGoldenTree(t *testing.T, home, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
+			return werr
+		}
+		b, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		rel, rerr := filepath.Rel(home, path)
+		if rerr != nil {
+			return rerr
+		}
+		sum := sha256.Sum256(b)
+		files[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	require.NoError(t, err)
+	return files
+}
+
+// engGoldenListing renders a hash map as sorted "path sha256" lines, the form
+// a golden constant can hold.
+func engGoldenListing(files map[string]string) string {
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(p + " " + files[p] + "\n")
+	}
+	return b.String()
+}
+
+// engGoldenScaffold scaffolds the Ledger through the CLI, pins the scaffolded
+// default chain.json, and replaces it with the synthetic chain — the sanctioned
+// hand-edit, carrying no excusable field.
+func engGoldenScaffold(t *testing.T, home string) engGoldenPin {
+	t.Helper()
+	withClock(t, engGoldenAt(9, 12, 0))
+	_, stderr, err := runRoot(t, BuildInfo{Version: "dev"}, "day")
+	require.NoErrorf(t, err, "lucid day: %s", stderr)
+	pin := engGoldenPin{"engGoldenScaffoldChainFile", engGoldenScaffoldChainFile, engGoldenFile(t, home, "engine/chain.json")}
+	require.NoError(t, os.WriteFile(filepath.Join(home, "engine", "chain.json"), []byte(engGoldenChainFixture), 0o600))
+	return pin
+}
+
+// engGoldenWrites is the build's write script: three close-outs (a full day, a
+// floor day, and a completed day with a skipped link), one positional backfill
+// of the day left open, one honest miss, and one journal amend. Each close-out
+// lands after the evening bell, so it answers its own day.
+func engGoldenWrites(journalFile string) []engGoldenWrite {
+	return []engGoldenWrite{
+		{
+			at:      engGoldenAt(10, 22, 0),
+			args:    []string{"closeout", "ddd", "4", "Read two chapters and turned in early."},
+			ackName: "engGoldenCloseoutFullAck", ack: engGoldenCloseoutFullAck,
+			jsonName: "engGoldenCloseoutFullJSON", json: engGoldenCloseoutFullJSON,
+		},
+		{
+			at:      engGoldenAt(11, 22, 0),
+			args:    []string{"closeout", "dfx", "3/sore", "A short stretch tonight."},
+			ackName: "engGoldenCloseoutFloorAck", ack: engGoldenCloseoutFloorAck,
+			jsonName: "engGoldenCloseoutFloorJSON", json: engGoldenCloseoutFloorJSON,
+		},
+		{
+			at:      engGoldenAt(13, 22, 0),
+			args:    []string{"closeout", "dxd", "4", "No stretch, lights out on time."},
+			ackName: "engGoldenCloseoutSkippedLinkAck", ack: engGoldenCloseoutSkippedLinkAck,
+			jsonName: "engGoldenCloseoutSkippedLinkJSON", json: engGoldenCloseoutSkippedLinkJSON,
+		},
+		{
+			at:      engGoldenAt(13, 22, 10),
+			args:    []string{"closeout", "backfill", "yesterday", "ddf", "3", "Filled in the evening I forgot."},
+			ackName: "engGoldenBackfillAck", ack: engGoldenBackfillAck,
+			jsonName: "engGoldenBackfillJSON", json: engGoldenBackfillJSON,
+		},
+		{
+			at:      engGoldenAt(14, 22, 0),
+			args:    []string{"closeout", "skip"},
+			ackName: "engGoldenSkipAck", ack: engGoldenSkipAck,
+			jsonName: "engGoldenSkipJSON", json: engGoldenSkipJSON,
+		},
+		{
+			at:      engGoldenAt(15, 9, 0),
+			args:    []string{"closeout", "amend", "--day", "2026-12-11", "--journal-file", journalFile},
+			ackName: "engGoldenAmendAck", ack: engGoldenAmendAck,
+			jsonName: "engGoldenAmendJSON", json: engGoldenAmendJSON,
+		},
+	}
+}
+
+// engGoldenBuild runs the write script, printing the human acks or the --json
+// receipts, and returns one pin per write.
+func engGoldenBuild(t *testing.T, home string, asJSON bool) []engGoldenPin {
+	t.Helper()
+	journalFile := filepath.Join(t.TempDir(), "amended-journal.txt")
+	require.NoError(t, os.WriteFile(journalFile, []byte(engGoldenAmendJournal), 0o600))
+
+	writes := engGoldenWrites(journalFile)
+	pins := make([]engGoldenPin, 0, len(writes))
+	for _, w := range writes {
+		withClock(t, w.at)
+		args, name, want := w.args, w.ackName, w.ack
+		if asJSON {
+			args, name, want = append(slices.Clone(w.args), "--json"), w.jsonName, w.json
+		}
+		pins = append(pins, engGoldenPin{name, want, engGoldenRun(t, home, args...)})
+	}
+	return pins
+}
+
+// engGoldenLedger pins the Ledger's Engine bytes: every day record by hash, and
+// chain.json and status.json verbatim.
+func engGoldenLedger(t *testing.T, home string) []engGoldenPin {
+	t.Helper()
+	days := engGoldenTree(t, home, filepath.Join(home, "engine", "days"))
+	return []engGoldenPin{
+		{"engGoldenDayFiles", engGoldenDayFiles, engGoldenListing(days)},
+		{"engGoldenChainFile", engGoldenChainFile, engGoldenFile(t, home, "engine/chain.json")},
+		{"engGoldenStatusFile", engGoldenStatusFile, engGoldenFile(t, home, "engine/status.json")},
+	}
+}
+
+// engGoldenRefusal pins a compact form whose character count does not match the
+// chain: it exits non-zero, prints nothing, and leaves the Ledger untouched.
+func engGoldenRefusal(t *testing.T, home string) engGoldenPin {
+	t.Helper()
+	withClock(t, engGoldenAt(15, 22, 0))
+	before := engGoldenTree(t, home, home)
+	got := engGoldenRun(t, home, "closeout", "dd", "3", "Two marks for three links.")
+	assert.Equal(t, before, engGoldenTree(t, home, home), "a refused close-out changed the Ledger")
+	return engGoldenPin{"engGoldenCharCountRefusal", engGoldenCharCountRefusal, got}
+}
+
+// engGoldenReads pins the read surfaces over the finished Ledger — status,
+// metrics, and the day view of a full day, a floor day and a skip day, each in
+// prose and as --json — and checks that no read moved a Ledger byte.
+func engGoldenReads(t *testing.T, home string) []engGoldenPin {
+	t.Helper()
+	withClock(t, engGoldenAt(15, 22, 30))
+	reads := []struct {
+		name string
+		want string
+		args []string
+	}{
+		{"engGoldenStatusHuman", engGoldenStatusHuman, []string{"status"}},
+		{"engGoldenStatusJSON", engGoldenStatusJSON, []string{"status", "--json"}},
+		{"engGoldenMetricsHuman", engGoldenMetricsHuman, []string{"metrics"}},
+		{"engGoldenMetricsJSON", engGoldenMetricsJSON, []string{"metrics", "--json"}},
+		{"engGoldenDayFullHuman", engGoldenDayFullHuman, []string{"day", "2026-12-10"}},
+		{"engGoldenDayFullJSON", engGoldenDayFullJSON, []string{"day", "2026-12-10", "--json"}},
+		{"engGoldenDayFloorHuman", engGoldenDayFloorHuman, []string{"day", "2026-12-11"}},
+		{"engGoldenDayFloorJSON", engGoldenDayFloorJSON, []string{"day", "2026-12-11", "--json"}},
+		{"engGoldenDaySkipHuman", engGoldenDaySkipHuman, []string{"day", "2026-12-14"}},
+		{"engGoldenDaySkipJSON", engGoldenDaySkipJSON, []string{"day", "2026-12-14", "--json"}},
+	}
+	pins := make([]engGoldenPin, 0, len(reads))
+	for _, rd := range reads {
+		before := engGoldenTree(t, home, home)
+		got := engGoldenRun(t, home, rd.args...)
+		assert.Equalf(t, before, engGoldenTree(t, home, home), "lucid %s changed the Ledger", strings.Join(rd.args, " "))
+		pins = append(pins, engGoldenPin{rd.name, rd.want, got})
+	}
+	return pins
+}
+
+// engGoldenAssert compares every captured surface with its golden.
+func engGoldenAssert(t *testing.T, pins []engGoldenPin) {
+	t.Helper()
+	for _, p := range pins {
+		assert.Equalf(t, p.want, p.got, "golden %s", p.name)
+	}
+}
+
+// engGoldenCapture builds one Ledger end to end — scaffold, writes, refusal,
+// reads — and returns every pin in order.
+func engGoldenCapture(t *testing.T, asJSON bool) []engGoldenPin {
+	t.Helper()
+	home := engGoldenEnv(t)
+	pins := []engGoldenPin{engGoldenScaffold(t, home)}
+	pins = append(pins, engGoldenBuild(t, home, asJSON)...)
+	pins = append(pins, engGoldenLedger(t, home)...)
+	pins = append(pins, engGoldenRefusal(t, home))
+	return append(pins, engGoldenReads(t, home)...)
+}
+
+// engGoldenEngine pins the pure Engine values a Ledger with no excused links
+// depends on: the guided close-out prompts for the synthetic chain and the
+// scaffold's default chain, marshaled.
+func engGoldenEngine(t *testing.T) []engGoldenPin {
+	t.Helper()
+	var chain engine.ChainConfig
+	require.NoError(t, json.Unmarshal([]byte(engGoldenChainFixture), &chain))
+	def, err := json.MarshalIndent(engine.DefaultChain(), "", "  ")
+	require.NoError(t, err)
+	return []engGoldenPin{
+		{"engGoldenGuidedPrompts", engGoldenGuidedPrompts, strings.Join(engine.GuidedPrompts(chain), "\n") + "\n"},
+		{"engGoldenDefaultChain", engGoldenDefaultChain, string(def) + "\n"},
+	}
+}
+
+// TestEngineGolden_NoExcuseLedger freezes every Engine surface of a Ledger with
+// no excused links, built once with human acks and once with --json receipts.
+func TestEngineGolden_NoExcuseLedger(t *testing.T) {
+	t.Run("acks", func(t *testing.T) {
+		engGoldenAssert(t, engGoldenCapture(t, false))
+	})
+	t.Run("receipts", func(t *testing.T) {
+		engGoldenAssert(t, engGoldenCapture(t, true))
+	})
+	t.Run("engine", func(t *testing.T) {
+		engGoldenAssert(t, engGoldenEngine(t))
+	})
+}
