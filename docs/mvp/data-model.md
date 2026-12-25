@@ -101,6 +101,24 @@ refused there. Nothing else on the base is touched, `mode` stays off the
 foldable-field whitelist, and the correction path therefore still cannot
 reach a declared mode.
 
+**Excused links — an additive day-record change.** A day record's `links`
+map gains one value, `"excused"`: a link deliberately not done that night,
+for a stated reason, on a link `chain.json` marks excusable
+([`engine-module.md`](engine-module.md) §"Excused links"). The record
+gains one optional field, `excuses`: a map of link key → the reason,
+stored verbatim, one entry per excused link, placed right after `links`.
+`excuses` is **omitted when empty**, so a record with no excused link is
+byte-identical to one written before the field existed. There is
+no version bump, following the session record's `agent`/`model`
+precedent below: the change is field-level and additive, and readers
+tolerate missing fields, so a new binary reads an old Ledger unchanged
+and nothing is migrated. `excuses` folds with `links`: a correction that
+names `links` replaces both maps, and a correction whose two maps disagree
+is refused by the storage op before it is written. An older binary ignores
+`excuses` and reads `excused` as an unrecognized non-survival status;
+completion reads the survival link alone, which can never be excused, so
+that binary computes the same completion, streak and error budget.
+
 **Registry writes are now user-facing.** The `registries/` write path
 was storage-only in the original slice — only the sticky-location verb
 auto-created a `place`. The life-archive module
