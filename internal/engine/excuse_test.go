@@ -747,19 +747,21 @@ func TestResolveExcuses(t *testing.T) {
 			wantCode: ExcuseDuplicate, wantLink: "journal",
 		},
 	}
-	for _, tc := range precedence {
-		t.Run("precedence/"+tc.name, func(t *testing.T) {
-			c := tc.chain
-			if c.Links == nil {
-				c = chain
-			}
-			got, err := ResolveExcuses(c, tc.links, tc.specs)
-			ee := excuseErr(t, err)
-			assert.Equal(t, tc.wantCode, ee.Code)
-			assert.Equal(t, tc.wantLink, ee.Link)
-			assert.Nil(t, got)
-		})
-	}
+	t.Run("precedence", func(t *testing.T) {
+		for _, tc := range precedence {
+			t.Run(tc.name, func(t *testing.T) {
+				c := tc.chain
+				if c.Links == nil {
+					c = chain
+				}
+				got, err := ResolveExcuses(c, tc.links, tc.specs)
+				ee := excuseErr(t, err)
+				assert.Equal(t, tc.wantCode, ee.Code)
+				assert.Equal(t, tc.wantLink, ee.Link)
+				assert.Nil(t, got)
+			})
+		}
+	})
 }
 
 // TestExcuseErrorCopy pins the copy and row id of the refusals the CLI
