@@ -17,11 +17,11 @@ func newStatusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := bootedRouter(cmd)
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			res, err := r.Status(clockNow())
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			return emit(cmd, res.Status, res.Lines)
 		},

@@ -27,11 +27,11 @@ deterministic surface and never recomputes downstream.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := bootedRouter(cmd)
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			res, err := r.Metrics(clockNow())
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			return emit(cmd, res.Metrics, res.Lines)
 		},

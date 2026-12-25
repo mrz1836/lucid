@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,6 +35,9 @@ func (r *Router) DayView(dateArg string, now time.Time) (DayViewResult, error) {
 		return DayViewResult{}, err
 	}
 	if err := r.prepareEngine(); err != nil {
+		return DayViewResult{}, err
+	}
+	if err := r.chainRuleRefusal(); err != nil {
 		return DayViewResult{}, err
 	}
 
@@ -99,6 +103,20 @@ func dayHasWeather(view storage.DayView) bool {
 	return slices.ContainsFunc(view.Obs.Events, func(e observations.Event) bool {
 		return e.Kind == observations.KindContextDay && e.Source == src
 	})
+}
+
+// chainRuleRefusal reads chain.json and returns only a broken excused-link
+// rule (error-states.md Ex-11): the day view refuses a chain the loader
+// refuses, so `lucid day` names the rule like the other verbs that load the
+// chain. Any other read failure — a missing or unparseable file — stays the
+// rollover fallback's concern and returns nil.
+func (r *Router) chainRuleRefusal() error {
+	_, err := r.store.ReadChainConfig()
+	var rule *engine.ChainRuleError
+	if errors.As(err, &rule) {
+		return rule
+	}
+	return nil
 }
 
 // logicalRolloverMin resolves the rollover boundary, in minutes since local
