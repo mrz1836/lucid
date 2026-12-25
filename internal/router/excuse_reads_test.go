@@ -343,6 +343,116 @@ func TestDayLinksLine(t *testing.T) {
 	})
 }
 
+// excuseDayRecordHashes is the engine/days slice of excuseLedgerHashes: the
+// day records a read must never rewrite.
+func excuseDayRecordHashes(t *testing.T, home string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for k, v := range excuseLedgerHashes(t, home) {
+		if strings.HasPrefix(k, "engine/days/") {
+			out[k] = v
+		}
+	}
+	require.NotEmpty(t, out)
+	return out
+}
+
+// TestPastExcusedNeverReinterpreted proves D4: a recorded excuse is read as
+// written, never re-scored against a later chain. After stretch loses
+// excusable, leaves the chain, or moves, metrics, the status summary and the day
+// view still show its two excused days with their reasons, and no day record
+// changes.
+func TestPastExcusedNeverReinterpreted(t *testing.T) {
+	cases := []struct {
+		name     string
+		edit     func(c *engine.ChainConfig)
+		rowLabel string
+		inChain  bool
+		dayLine  string
+	}{
+		{
+			name:     "link_loses_excusable",
+			edit:     func(c *engine.ChainConfig) { c.Links[1].Excusable = false },
+			rowLabel: "stretch",
+			inChain:  true,
+			dayLine:  "Links: read done, stretch excused (guest room), lights-out skipped",
+		},
+		{
+			name:     "link_removed",
+			edit:     func(c *engine.ChainConfig) { c.Links = []engine.Link{c.Links[0], c.Links[2]} },
+			rowLabel: "stretch (no longer in the chain)",
+			inChain:  false,
+			dayLine:  "Links: read done, lights-out skipped, stretch excused (guest room)",
+		},
+		{
+			name:     "link_reordered",
+			edit:     func(c *engine.ChainConfig) { c.Links = []engine.Link{c.Links[1], c.Links[2], c.Links[0]} },
+			rowLabel: "stretch",
+			inChain:  true,
+			dayLine:  "Links: stretch excused (guest room), lights-out skipped, read done",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, a, home := excuseReadsRouter(t, nil)
+			records := excuseDayRecordHashes(t, home)
+
+			chain := excuseTestChain()
+			tc.edit(&chain)
+			require.NoError(t, a.WriteChainConfig(chain))
+
+			// metrics: the row keeps both excused days and their reasons.
+			mr, err := r.Metrics(excuseReadsNow())
+			require.NoError(t, err)
+			block := afterLine(t, mr.Lines, "Links, last 30 days:")
+			row := "  " + tc.rowLabel + " — done 1, floor 0, skipped 1, excused 2; adherence 50% (1 of 2)."
+			i := indexOf(block, row)
+			require.GreaterOrEqualf(t, i, 0, "row %q in %q", row, block)
+			require.Greater(t, len(block), i+2)
+			assert.Equal(t, []string{"    excused 2026-12-01: travel", "    excused 2026-12-04: guest room"}, block[i+1:i+3])
+			var stretch *engine.LinkWindow
+			for k := range mr.Metrics.Links {
+				if mr.Metrics.Links[k].Key == "stretch" {
+					stretch = &mr.Metrics.Links[k]
+				}
+			}
+			require.NotNil(t, stretch)
+			assert.Equal(t, tc.inChain, stretch.InChain)
+			assert.Equal(t, 2, stretch.Excused)
+			assert.Equal(t, []engine.LinkExcuse{{Date: "2026-12-01", Reason: "travel"}, {Date: "2026-12-04", Reason: "guest room"}},
+				stretch.Excuses)
+
+			// status: a rebuild against the edited chain keeps the summary.
+			_, err = a.RebuildEngineStatus(time.UTC)
+			require.NoError(t, err)
+			sr, err := r.Status(excuseReadsNow())
+			require.NoError(t, err)
+			require.NotNil(t, sr.Status.Excused30d)
+			assert.Equal(t, []engine.ExcusedReason{
+				{Date: "2026-12-01", Link: "stretch", Reason: "travel"},
+				{Date: "2026-12-04", Link: "stretch", Reason: "guest room"},
+			}, sr.Status.Excused30d.Reasons)
+			assert.Contains(t, sr.Lines,
+				"Excused (30 days): 2 — 2026-12-01 stretch (travel); 2026-12-04 stretch (guest room).")
+
+			// day: the excused state and its reason read as recorded.
+			assert.Equal(t, tc.dayLine, linksLineOf(t, dayViewLines(t, r, "2026-12-04").Lines))
+
+			assert.Equal(t, records, excuseDayRecordHashes(t, home), "no day record changed")
+		})
+	}
+}
+
+// indexOf returns the index of want in lines, or -1.
+func indexOf(lines []string, want string) int {
+	for i, l := range lines {
+		if l == want {
+			return i
+		}
+	}
+	return -1
+}
+
 // mustJSON re-encodes a decoded JSON object for a JSONEq comparison.
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
