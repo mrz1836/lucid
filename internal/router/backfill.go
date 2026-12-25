@@ -15,12 +15,14 @@ import (
 // `yesterday` keyword) — computed here against the rollover boundary rather
 // than as a naive calendar date, which before the rollover would collide with
 // the in-progress day and read as out-of-window. The remaining fields are the
-// same compact-form inputs as a close-out.
+// same compact-form inputs as a close-out, Excuses (excused link key →
+// reason) included.
 type BackfillRequest struct {
 	Now        time.Time
 	Target     *time.Time
 	Yesterday  bool
 	Links      map[string]string
+	Excuses    map[string]string
 	Capacity   int
 	LimiterTag string
 	Journal    string
@@ -61,6 +63,12 @@ func (r *Router) Backfill(req BackfillRequest) (BackfillResult, error) {
 	if err != nil {
 		return BackfillResult{}, err
 	}
+	// Excuses are decided before anything is written, exactly as on a
+	// close-out, so a refused excuse leaves no raw entry behind.
+	excuses, err := resolveRequestExcuses(chain, req.Links, req.Excuses, false)
+	if err != nil {
+		return BackfillResult{}, err
+	}
 	state, err := r.store.ReadProfileState()
 	if err != nil {
 		return BackfillResult{}, err
@@ -85,7 +93,7 @@ func (r *Router) Backfill(req BackfillRequest) (BackfillResult, error) {
 				chain.BackfillWindowDays),
 		}, nil
 	}
-	return r.applyBackfill(chain, req, target, state, loc)
+	return r.applyBackfill(chain, req, excuses, target, state, loc)
 }
 
 // backfillTarget resolves the target day: the explicit target when given,
@@ -104,7 +112,7 @@ func (r *Router) backfillTarget(req BackfillRequest, records []engine.DayRecord,
 
 // applyBackfill creates or corrects the target day's record and rebuilds
 // status. A completed target is an idempotent no-op.
-func (r *Router) applyBackfill(chain engine.ChainConfig, req BackfillRequest, target time.Time, state engine.ProfileState, loc *time.Location) (BackfillResult, error) {
+func (r *Router) applyBackfill(chain engine.ChainConfig, req BackfillRequest, excuses map[string]string, target time.Time, state engine.ProfileState, loc *time.Location) (BackfillResult, error) {
 	dayID := engine.DayID(target)
 	existing, found, err := r.store.ReadEngineDayFolded(dayID)
 	if err != nil {
@@ -117,7 +125,8 @@ func (r *Router) applyBackfill(chain engine.ChainConfig, req BackfillRequest, ta
 		}
 		return BackfillResult{
 			DayID: dayID, LogicalDate: existing.LogicalDate, Idempotent: true, Streak: streak,
-			Ack: fmt.Sprintf("Already closed out — streak %d.", streak),
+			Ack: fmt.Sprintf("Already closed out — streak %d.", streak) +
+				sealedExcuseHint(existing.LogicalDate, len(req.Excuses) > 0),
 		}, nil
 	}
 
@@ -133,6 +142,7 @@ func (r *Router) applyBackfill(chain engine.ChainConfig, req BackfillRequest, ta
 		LogicalDay: target,
 		RecordedAt: whenOr(req.Now),
 		Links:      req.Links,
+		Excuses:    excuses,
 		Capacity:   req.Capacity,
 		LimiterTag: req.LimiterTag,
 		RawEntryID: rawID,
@@ -157,7 +167,8 @@ func (r *Router) applyBackfill(chain engine.ChainConfig, req BackfillRequest, ta
 	return BackfillResult{
 		DayID: rec.DayID, LogicalDate: rec.LogicalDate, RawID: rawID,
 		Created: created, Corrected: found, Streak: status.CurrentStreak,
-		Ack: fmt.Sprintf("Backfilled %s — streak %d.", rec.LogicalDate, status.CurrentStreak),
+		Ack: fmt.Sprintf("Backfilled %s — streak %d.", rec.LogicalDate, status.CurrentStreak) +
+			excusedAckSuffix(chain, rec),
 	}, nil
 }
 

@@ -3,6 +3,8 @@ package router
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +32,14 @@ const (
 
 // CloseoutRequest carries one close-out's gathered inputs (from the guided
 // flow or the compact form — they build identical requests). Links maps
-// each chain link key to done/floor/skipped; it is empty for Skip.
+// each chain link key to done/floor/skipped/excused; it is empty for Skip.
+// Excuses maps each excused link key to its reason (engine-module.md
+// §"Excused links"); the router re-resolves it against Links and the chain
+// before anything is written.
 type CloseoutRequest struct {
 	Now            time.Time
 	Links          map[string]string
+	Excuses        map[string]string
 	Capacity       int
 	LimiterTag     string
 	Journal        string
@@ -78,6 +84,12 @@ func (r *Router) Closeout(req CloseoutRequest) (CloseoutResult, error) {
 	if err != nil {
 		return CloseoutResult{}, err
 	}
+	// Excuses are decided before any read that could lead to a write, so a
+	// refused excuse leaves no raw entry, session or day record behind.
+	excuses, err := resolveRequestExcuses(chain, req.Links, req.Excuses, req.Skip)
+	if err != nil {
+		return CloseoutResult{}, err
+	}
 
 	logicalDay, profileName, err := r.resolveLogicalDay(chain, now, req.ForceToday)
 	if err != nil {
@@ -97,14 +109,63 @@ func (r *Router) Closeout(req CloseoutRequest) (CloseoutResult, error) {
 		return CloseoutResult{
 			DayID: dayID, LogicalDate: existing.LogicalDate, Completed: true,
 			Idempotent: true, Streak: streak,
-			Ack: fmt.Sprintf("Already closed out — streak %d.", streak),
+			Ack: fmt.Sprintf("Already closed out — streak %d.", streak) +
+				sealedExcuseHint(existing.LogicalDate, len(req.Excuses) > 0),
 		}, nil
 	}
 
 	if req.Skip {
 		return r.closeoutSkip(chain, req, logicalDay, profileName, found, loc)
 	}
-	return r.closeoutRecord(chain, req, logicalDay, profileName, found, loc)
+	return r.closeoutRecord(chain, req, excuses, logicalDay, profileName, found, loc)
+}
+
+// resolveRequestExcuses re-decides a write's excuses against the chain as it
+// stands at write time (engine-module.md §"Excused links"): every excused
+// link carries one reason, every reason names an excused link, and only a
+// link the chain marks excusable — never the survival link — is excused. It
+// returns the reasons to store (nil when no link is excused) or the
+// refusal as an *engine.ExcuseError. A skip carries no link states, so any
+// excuse on it is refused (Ex-9). The CLI resolves the same rules first;
+// this second pass guards every other caller.
+func resolveRequestExcuses(chain engine.ChainConfig, links, excuses map[string]string, skip bool) (map[string]string, error) {
+	if skip && len(excuses) > 0 {
+		return nil, &engine.ExcuseError{Code: engine.ExcuseWithSkip}
+	}
+	specs := make([]engine.ExcuseSpec, 0, len(excuses))
+	for _, k := range slices.Sorted(maps.Keys(excuses)) {
+		specs = append(specs, engine.ExcuseSpec{Link: k, Reason: excuses[k]})
+	}
+	return engine.ResolveExcuses(chain, links, specs)
+}
+
+// excusedAckSuffix is the " Excused: <keys>." tail a close-out or backfill
+// ack gains when at least one link is excused — link keys only, in chain
+// order (engine-module.md §"Excused links": Acks). It is empty otherwise,
+// so an ack without excuses is byte-identical.
+func excusedAckSuffix(chain engine.ChainConfig, rec engine.DayRecord) string {
+	var keys []string
+	for _, k := range chain.LinkKeys() {
+		if rec.Links[k] == engine.StatusExcused {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	return " Excused: " + strings.Join(keys, ", ") + "."
+}
+
+// sealedExcuseHint is the tail an idempotent "Already closed out" ack gains
+// when the request carried excuses: a sealed day is never re-recorded, so it
+// names the one path that excuses a skipped link there. It is empty when no
+// excuse was given.
+func sealedExcuseHint(logicalDate string, excused bool) string {
+	if !excused {
+		return ""
+	}
+	return " To excuse a skipped link on a sealed day: lucid closeout amend --day " +
+		logicalDate + " --excuse <link>:<reason>."
 }
 
 // resolveLogicalDay picks the logical day a close-out at now answers, under
@@ -162,7 +223,7 @@ func (r *Router) closeoutSkip(chain engine.ChainConfig, req CloseoutRequest, log
 // closeoutRecord writes (or completes) a full close-out: the journal line
 // to raw/, then a fresh day record or a completing correction, then a
 // status rebuild.
-func (r *Router) closeoutRecord(chain engine.ChainConfig, req CloseoutRequest, logicalDay time.Time, profile string, existing bool, loc *time.Location) (CloseoutResult, error) {
+func (r *Router) closeoutRecord(chain engine.ChainConfig, req CloseoutRequest, excuses map[string]string, logicalDay time.Time, profile string, existing bool, loc *time.Location) (CloseoutResult, error) {
 	rawID, err := r.writeJournal(req, commandCloseout, whenOr(req.Now), storage.PrecisionExact, nil)
 	if err != nil {
 		return CloseoutResult{}, err
@@ -172,6 +233,7 @@ func (r *Router) closeoutRecord(chain engine.ChainConfig, req CloseoutRequest, l
 		LogicalDay:     logicalDay,
 		RecordedAt:     whenOr(req.Now),
 		Links:          req.Links,
+		Excuses:        excuses,
 		Capacity:       req.Capacity,
 		LimiterTag:     req.LimiterTag,
 		RawEntryID:     rawID,
@@ -197,27 +259,32 @@ func (r *Router) closeoutRecord(chain engine.ChainConfig, req CloseoutRequest, l
 	return CloseoutResult{
 		DayID: rec.DayID, LogicalDate: rec.LogicalDate, RawID: rawID,
 		Completed: rec.Completed, Missed: rec.Missed, Partial: rec.Partial,
-		Streak: status.CurrentStreak, Ack: closeoutAck(rec, status.CurrentStreak),
+		Streak: status.CurrentStreak, Ack: closeoutAck(rec, status.CurrentStreak) + excusedAckSuffix(chain, rec),
 	}, nil
 }
 
 // completingCorrection folds a prior partial (or otherwise incomplete) day
 // record up to the freshly gathered close-out — the "/closeout again
 // appends corrections" path (engine-module.md §Error states). Every field
-// it names is foldable.
+// it names is foldable. excuses rides along only when the record has any
+// (it folds with links), so a correction without excuses is byte-identical.
 func completingCorrection(rec engine.DayRecord, at time.Time) engine.Correction {
+	fields := map[string]any{
+		"links":        rec.Links,
+		"floor_day":    rec.FloorDay,
+		"completed":    rec.Completed,
+		"missed":       rec.Missed,
+		"partial":      rec.Partial,
+		"capacity":     rec.Capacity,
+		"limiter_tag":  rec.LimiterTag,
+		"raw_entry_id": rec.RawEntryID,
+	}
+	if len(rec.Excuses) > 0 {
+		fields["excuses"] = rec.Excuses
+	}
 	return engine.Correction{
-		At: at.Format(time.RFC3339),
-		Fields: map[string]any{
-			"links":        rec.Links,
-			"floor_day":    rec.FloorDay,
-			"completed":    rec.Completed,
-			"missed":       rec.Missed,
-			"partial":      rec.Partial,
-			"capacity":     rec.Capacity,
-			"limiter_tag":  rec.LimiterTag,
-			"raw_entry_id": rec.RawEntryID,
-		},
+		At:     at.Format(time.RFC3339),
+		Fields: fields,
 		Reason: "close-out completed after an interrupted flow",
 		Source: "user",
 	}
