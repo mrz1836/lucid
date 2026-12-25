@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -15,9 +16,13 @@ type CloseoutInput struct {
 	LogicalDay time.Time
 	// RecordedAt is the wall-clock write instant.
 	RecordedAt time.Time
-	// Links maps each chain link key to done/floor/skipped. Empty for a
-	// skip or a fully-interrupted partial.
+	// Links maps each chain link key to done/floor/skipped/excused. Empty
+	// for a skip or a fully-interrupted partial.
 	Links map[string]string
+	// Excuses maps each excused link to its reason, as ResolveExcuses
+	// returned it (engine-module.md §"Excused links"). Nil or empty when no
+	// link is excused; ignored for a skip.
+	Excuses map[string]string
 	// Capacity is the 1–5 capacity digit (0 = not gathered).
 	Capacity int
 	// LimiterTag is the optional one-word limiter.
@@ -58,7 +63,11 @@ func (in CloseoutInput) SurvivalRan(survivalLink string) bool {
 //   - skip ⇒ missed, not completed, empty links (an honest zero).
 //   - partial ⇒ completed only if the survival link ran; partial flag set.
 //   - otherwise ⇒ completed when the survival link ran.
-//   - floor_day ⇒ at least one present link ran at its floor.
+//   - floor_day ⇒ at least one present link ran at its floor; an excused
+//     link is neutral for it, so a d + e day is a full day.
+//
+// Excuses is copied only when non-empty, so a record with no excused link
+// is byte-identical to one written before the field existed.
 func BuildDayRecord(chain ChainConfig, in CloseoutInput) DayRecord {
 	mode := in.Mode
 	if mode == "" {
@@ -87,6 +96,9 @@ func BuildDayRecord(chain ChainConfig, in CloseoutInput) DayRecord {
 
 	for k, v := range in.Links {
 		rec.Links[k] = v
+	}
+	if len(in.Excuses) > 0 {
+		rec.Excuses = maps.Clone(in.Excuses)
 	}
 	rec.FloorDay = anyFloor(in.Links)
 	survival := in.SurvivalRan(chain.SurvivalLink)

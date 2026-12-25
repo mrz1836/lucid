@@ -43,7 +43,10 @@ type Correction struct {
 // DayRecord is one logical day's Engine record (engine-module.md §"Day
 // record"). Field order matches the documented schema. capacity and
 // limiter_tag live only here — Engine telemetry, never surfaced to the
-// witness view.
+// witness view. Excuses maps each excused link to its verbatim reason
+// (engine-module.md §"Excused links"); it sits right after Links and is
+// omitted when no link is excused, so a record without excuses marshals
+// byte-identically to one written before the field existed.
 type DayRecord struct {
 	DayID          string            `json:"day_id"`
 	LogicalDate    string            `json:"logical_date"`
@@ -51,6 +54,7 @@ type DayRecord struct {
 	Mode           Mode              `json:"mode"`
 	ModeDeclaredAt string            `json:"mode_declared_at"`
 	Links          map[string]string `json:"links"`
+	Excuses        map[string]string `json:"excuses,omitempty"`
 	FloorDay       bool              `json:"floor_day"`
 	Completed      bool              `json:"completed"`
 	Missed         bool              `json:"missed"`
@@ -67,9 +71,11 @@ type DayRecord struct {
 // FoldableField reports whether a correction may amend the day-record
 // field name (engine-module.md §corrections[]). Any other field is
 // immutable — a correction naming it is rejected before it reaches disk.
+// excuses folds with links (ValidateCorrectionExcuses holds the pair
+// consistent).
 func FoldableField(name string) bool {
 	switch name {
-	case "links", "floor_day", "completed", "missed", "partial", "capacity", "limiter_tag", "raw_entry_id":
+	case "links", "excuses", "floor_day", "completed", "missed", "partial", "capacity", "limiter_tag", "raw_entry_id":
 		return true
 	default:
 		return false
@@ -95,17 +101,34 @@ func ImmutableCorrectionFields(c Correction) []string {
 // Folded returns the effective day record with every correction applied
 // in array order (engine-module.md §corrections[] fold rule: last write
 // per field wins; the original record body stays untouched). The receiver
-// is not mutated — its Links map is deep-copied first.
+// is not mutated — its Links and Excuses maps are deep-copied first.
+//
+// excuses folds with links: within one correction links is applied first
+// and replaces both maps (an absent excuses there means no link is
+// excused), then that correction's excuses, if any, sets the reasons. The
+// order is fixed, so the result never depends on map iteration.
 func (r DayRecord) Folded() DayRecord {
 	out := r
 	out.Links = maps.Clone(r.Links)
+	out.Excuses = maps.Clone(r.Excuses)
 	for _, c := range r.Corrections {
+		if v, ok := c.Fields[foldLinks]; ok {
+			applyFold(&out, foldLinks, v)
+		}
 		for k, v := range c.Fields {
-			applyFold(&out, k, v)
+			if k != foldLinks {
+				applyFold(&out, k, v)
+			}
 		}
 	}
 	return out
 }
+
+// Correction field names the excused-link fold treats specially.
+const (
+	foldLinks   = "links"
+	foldExcuses = "excuses"
+)
 
 // applyFold applies one foldable field from a correction. Values arrive as
 // either Go-native types (corrections built in-process) or JSON-decoded
@@ -115,10 +138,8 @@ func (r DayRecord) Folded() DayRecord {
 // file.
 func applyFold(r *DayRecord, key string, v any) {
 	switch key {
-	case "links":
-		if m, ok := toStringMap(v); ok {
-			r.Links = m
-		}
+	case foldLinks, foldExcuses:
+		applyLinkStateFold(r, key, v)
 	case "floor_day":
 		if b, ok := toBool(v); ok {
 			r.FloorDay = b
@@ -147,6 +168,26 @@ func applyFold(r *DayRecord, key string, v any) {
 		if s, ok := v.(string); ok {
 			r.RawEntryID = s
 		}
+	}
+}
+
+// applyLinkStateFold applies a correction's links or excuses. links
+// replaces both maps — an absent excuses in the same correction means no
+// link is excused — and excuses then sets the reasons (Folded applies links
+// first). An empty excuses folds to none, so the record still omits it.
+func applyLinkStateFold(r *DayRecord, key string, v any) {
+	m, ok := toStringMap(v)
+	if !ok {
+		return
+	}
+	if key == foldLinks {
+		r.Links = m
+		r.Excuses = nil
+		return
+	}
+	r.Excuses = nil
+	if len(m) > 0 {
+		r.Excuses = m
 	}
 }
 

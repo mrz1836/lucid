@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -355,4 +356,92 @@ func orderSpecs(keys []string, specs []ExcuseSpec) []ExcuseSpec {
 	}
 	slices.SortStableFunc(out, func(a, b ExcuseSpec) int { return pos(a.Link) - pos(b.Link) })
 	return out
+}
+
+// CorrectionExcusesCause names why a correction's links and excuses
+// disagree (error-states.md Ex-12). Every cause shares the one fixed copy;
+// the cause is for diagnostics and tests.
+type CorrectionExcusesCause string
+
+// The Ex-12 causes, in the order ValidateCorrectionExcuses checks them.
+const (
+	// CorrectionExcusesWithoutLinks: excuses named without links.
+	CorrectionExcusesWithoutLinks CorrectionExcusesCause = "excuses-without-links"
+	// CorrectionExcusesIllTyped: excuses is not a map of link key to reason.
+	CorrectionExcusesIllTyped CorrectionExcusesCause = "excuses-ill-typed"
+	// CorrectionExcusedWithoutReason: an excused link has no reason.
+	CorrectionExcusedWithoutReason CorrectionExcusesCause = "excused-without-reason"
+	// CorrectionReasonWithoutExcused: a reason names a link that is not
+	// excused.
+	CorrectionReasonWithoutExcused CorrectionExcusesCause = "reason-without-excused"
+	// CorrectionEmptyReason: an excused link's reason is empty.
+	CorrectionEmptyReason CorrectionExcusesCause = "empty-reason"
+)
+
+// CorrectionExcusesError is the refusal for a day-record correction whose
+// links and excuses disagree (error-states.md Ex-12). The storage op that
+// appends corrections returns it before the file is touched. Link names the
+// link the cause is about, when one applies.
+type CorrectionExcusesError struct {
+	Cause CorrectionExcusesCause
+	Link  string
+}
+
+// ID returns the error-states.md row, "Ex-12".
+func (e *CorrectionExcusesError) ID() string { return "Ex-12" }
+
+// Error returns the Ex-12 copy, the same for every cause.
+func (e *CorrectionExcusesError) Error() string {
+	return "a correction's links and excuses disagree — every excused link needs one reason, " +
+		"and every reason needs an excused link; the correction was not written."
+}
+
+// ValidateCorrectionExcuses checks that a correction keeps a day record's
+// links and excuses consistent (engine-module.md §corrections[]: "excuses
+// folds with links"). A correction naming neither is legal. excuses is
+// legal only alongside links; the links it names that are excused must be
+// exactly the keys of excuses, and every reason must be non-empty. The
+// first broken rule is returned as a *CorrectionExcusesError, checking in
+// this order and in sorted key order within each step: excuses without
+// links, an ill-typed excuses, an excused link with no reason, a reason for
+// a link that is not excused, an empty reason.
+//
+// Values may be Go-native (built in-process) or JSON-decoded, as in the
+// fold. A links value that is not a map of strings is not this check's
+// concern (the fold ignores it); it is read as excusing no link.
+func ValidateCorrectionExcuses(c Correction) error {
+	rawLinks, hasLinks := c.Fields[foldLinks]
+	rawExcuses, hasExcuses := c.Fields[foldExcuses]
+	if !hasLinks && !hasExcuses {
+		return nil
+	}
+	if !hasLinks {
+		return &CorrectionExcusesError{Cause: CorrectionExcusesWithoutLinks}
+	}
+	links, _ := toStringMap(rawLinks)
+	excuses := map[string]string{}
+	if hasExcuses {
+		m, ok := toStringMap(rawExcuses)
+		if !ok {
+			return &CorrectionExcusesError{Cause: CorrectionExcusesIllTyped}
+		}
+		excuses = m
+	}
+	for _, k := range slices.Sorted(maps.Keys(links)) {
+		if links[k] != StatusExcused {
+			continue
+		}
+		if _, ok := excuses[k]; !ok {
+			return &CorrectionExcusesError{Cause: CorrectionExcusedWithoutReason, Link: k}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(excuses)) {
+		if links[k] != StatusExcused {
+			return &CorrectionExcusesError{Cause: CorrectionReasonWithoutExcused, Link: k}
+		}
+		if strings.TrimSpace(excuses[k]) == "" {
+			return &CorrectionExcusesError{Cause: CorrectionEmptyReason, Link: k}
+		}
+	}
+	return nil
 }
