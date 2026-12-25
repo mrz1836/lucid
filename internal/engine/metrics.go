@@ -82,6 +82,11 @@ type AnchorSunset struct {
 // the anchors retired with sunset --graduated — kept apart from AnchorsSunset
 // because "this became who I am" is not an abandonment — and is omitted when
 // empty, so a Ledger with no graduation projects exactly as before.
+//
+// Links is the per-link block (engine-module.md §"Excused links"): one row per
+// link over the same 30-day window as Adherence — every current chain link in
+// chain order, then any key found only in the window's records. It is the only
+// per-link number the Engine keeps; status carries a summary, never the block.
 type Metrics struct {
 	CurrentStreak    int               `json:"current_streak"`
 	LongestStreak    int               `json:"longest_streak"`
@@ -89,6 +94,7 @@ type Metrics struct {
 	MissesInWindow   int               `json:"misses_in_window"`
 	ErrorBudget      ErrorBudget       `json:"error_budget"`
 	Gates            []GateWindow      `json:"gates"`
+	Links            []LinkWindow      `json:"links"`
 	Anchors          []AnchorDaysSince `json:"anchors"`
 	AnchorsSunset    []AnchorSunset    `json:"anchors_sunset"`
 	AnchorsGraduated []AnchorSunset    `json:"anchors_graduated,omitempty"`
@@ -155,6 +161,9 @@ func BuildMetrics(in MetricsInput) Metrics {
 		m.ErrorBudget = errorBudget(records, ref, budget, loc)
 	}
 	m.Gates = gateWindows(records, ref, hasRef, in.Chain.SLO.Gates, loc)
+	// With no decided day ref is the zero time, so every chain link is still
+	// listed, with nothing recorded.
+	m.Links = LinkWindows(records, in.Chain, ref, LinkWindowDays, loc)
 	return m
 }
 

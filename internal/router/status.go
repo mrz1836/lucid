@@ -43,13 +43,17 @@ func (r *Router) Status(now time.Time) (StatusResult, error) {
 // §3: adherence never travels without the floor-day ratio and the days-
 // accounted co-number). It surfaces the streak, both rolling windows, the
 // error-budget burn, days-to-gate, storm state, and — only when they hold —
-// the stake-owed and witness-lapsed notes. No score theater, one line each.
+// the excused summary and the stake-owed and witness-lapsed notes. No score
+// theater, one line each.
 func statusLines(st engine.Status) []string {
 	lines := []string{
 		fmt.Sprintf("Streak: %d (longest %d).", st.CurrentStreak, st.LongestStreak),
 		"7-day " + windowLine(st.Adherence7d),
 		"30-day " + windowLine(st.Adherence30d),
 		budgetLine(st.ErrorBudget),
+	}
+	if st.Excused30d != nil && st.Excused30d.Count > 0 {
+		lines = append(lines, excusedSummaryLine(*st.Excused30d))
 	}
 	if st.ConsecutiveMisses > 0 {
 		lines = append(lines, fmt.Sprintf("Consecutive misses: %d.", st.ConsecutiveMisses))
@@ -71,6 +75,25 @@ func statusLines(st engine.Status) []string {
 		lines = append(lines, "Witness lapsed — L2 disarmed.")
 	}
 	return lines
+}
+
+// excusedSummaryLine renders the status excused summary (usage/commands.md
+// §status): the count of excused link-days over the trailing 30 days, then each
+// excuse as its date, link key and verbatim reason, in the summary's order.
+func excusedSummaryLine(s engine.ExcusedSummary) string {
+	parts := make([]string, 0, len(s.Reasons))
+	for _, r := range s.Reasons {
+		p := r.Date + " " + r.Link
+		if reason := proseReason(r.Reason); reason != "" {
+			p += " (" + reason + ")"
+		}
+		parts = append(parts, p)
+	}
+	line := fmt.Sprintf("Excused (%d days): %d", engine.LinkWindowDays, s.Count)
+	if len(parts) > 0 {
+		line += " — " + strings.Join(parts, "; ")
+	}
+	return line + "."
 }
 
 // windowLine renders one adherence window with its honest co-numbers. When no

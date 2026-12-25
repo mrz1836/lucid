@@ -30,7 +30,8 @@ import (
 // The golden constants live in engine_golden_consts_test.go, which is never
 // edited after it lands: a later change that moves any of those bytes is a
 // behavior change, not a stale golden. A surface that is meant to gain content
-// pins its additions in a separate file and keeps every frozen line.
+// pins its additions in a separate file (engine_golden_post_consts_test.go) and
+// keeps every frozen line (engGoldenAssertPreserved).
 //
 // The Ledger is built entirely through the CLI with a pinned clock and a
 // synthetic three-link chain (read is the survival link, then stretch and
@@ -289,12 +290,48 @@ func engGoldenReads(t *testing.T, home string) []engGoldenPin {
 	return pins
 }
 
-// engGoldenAssert compares every captured surface with its golden.
+// engGoldenAssert compares every captured surface with its golden: exactly, or
+// — for a surface that gains content (engGoldenPreservedAdditions) — as the
+// frozen bytes plus its pinned addition.
 func engGoldenAssert(t *testing.T, pins []engGoldenPin) {
 	t.Helper()
+	adds := engGoldenPreservedAdditions()
 	for _, p := range pins {
+		if added, ok := adds[p.name]; ok {
+			engGoldenAssertPreserved(t, p, added)
+			continue
+		}
 		assert.Equalf(t, p.want, p.got, "golden %s", p.name)
 	}
+}
+
+// engGoldenPreservedAdditions maps each frozen golden whose surface is meant to
+// gain content to the exact bytes it gains (pinned in
+// engine_golden_post_consts_test.go). Every golden not named here is compared
+// exactly. The metrics surfaces gained the per-link block for every Ledger.
+func engGoldenPreservedAdditions() map[string]string {
+	return map[string]string{
+		"engGoldenMetricsHuman": engGoldenMetricsHumanAdded,
+		"engGoldenMetricsJSON":  engGoldenMetricsJSONAdded,
+	}
+}
+
+// engGoldenAssertPreserved holds a surface that gains content to its frozen
+// golden: the run must contain the pinned addition exactly once (an empty
+// addition means the surface gains nothing here), and removing it must leave
+// the frozen bytes — so every frozen line or key survives, in order, and the
+// addition is the only change.
+func engGoldenAssertPreserved(t *testing.T, p engGoldenPin, added string) {
+	t.Helper()
+	if added == "" {
+		assert.Equalf(t, p.want, p.got, "golden %s (preserved, nothing added)", p.name)
+		return
+	}
+	if !assert.Equalf(t, 1, strings.Count(p.got, added), "golden %s: the pinned addition appears exactly once", p.name) {
+		t.Logf("golden %s got:\n%s", p.name, p.got)
+		return
+	}
+	assert.Equalf(t, p.want, strings.Replace(p.got, added, "", 1), "golden %s: every frozen byte is preserved", p.name)
 }
 
 // engGoldenCapture builds one Ledger end to end — scaffold, writes, refusal,

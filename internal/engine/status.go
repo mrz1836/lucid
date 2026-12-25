@@ -157,6 +157,11 @@ type ErrorBudget struct {
 // profile state; deleting it and rebuilding reproduces it byte-for-byte from
 // the same inputs (the determinism criterion). Field order is fixed for a
 // stable on-disk form.
+//
+// Excused30d is the excused summary over the trailing 30 days (engine-module.md
+// §status.json `excused_30d`), present only when at least one link was excused
+// in that window, so a Ledger with no excuses writes a byte-identical
+// status.json.
 type Status struct {
 	CurrentStreak     int             `json:"current_streak"`
 	LongestStreak     int             `json:"longest_streak"`
@@ -173,6 +178,7 @@ type Status struct {
 	WitnessLapsed     bool            `json:"witness_lapsed"`
 	ActiveProfile     string          `json:"active_profile"`
 	DaysToNextGate    *int            `json:"days_to_next_gate"`
+	Excused30d        *ExcusedSummary `json:"excused_30d,omitempty"`
 }
 
 // StatusInput is everything BuildStatus folds into the derived status: the
@@ -252,6 +258,7 @@ func BuildStatus(in StatusInput) Status {
 	}
 
 	st.DaysToNextGate = daysToNextGate(in.ChainStart, in.Chain.SLO.Gates, ref, loc)
+	st.Excused30d = ExcusedSummaryFor(records, in.Chain, ref, LinkWindowDays, loc)
 	return st
 }
 

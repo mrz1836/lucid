@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// LinkWindowDays is the trailing window, in days, of the per-link block in
+// metrics and of the status excused summary — the same 30 days as the metrics
+// adherence window (engine-module.md §"Excused links").
+const LinkWindowDays = 30
+
 // LinkExcuse is one excused day for a link: its logical date and the
 // verbatim reason recorded with it (engine-module.md §"Excused links").
 type LinkExcuse struct {

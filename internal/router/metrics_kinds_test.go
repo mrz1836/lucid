@@ -84,13 +84,23 @@ func metricsDocsLedger(t *testing.T) (*Router, *storage.Adapter) {
 }
 
 // anchorLines is the anchor tail of the metrics prose: everything after the
-// error-budget line, which is always the last chain line.
+// error-budget line, which is always the last chain line, and the per-link
+// block that follows it (its header, its indented rows and any excuse-budget
+// watch-outs).
 func anchorLines(t *testing.T, lines []string) []string {
 	t.Helper()
 	for i, line := range lines {
-		if strings.HasPrefix(line, "Error budget") {
-			return lines[i+1:]
+		if !strings.HasPrefix(line, "Error budget") {
+			continue
 		}
+		rest := lines[i+1:]
+		if len(rest) > 0 && strings.HasPrefix(rest[0], "Links, last ") {
+			rest = rest[1:]
+			for len(rest) > 0 && (strings.HasPrefix(rest[0], "  ") || strings.HasPrefix(rest[0], "Excuse budget:")) {
+				rest = rest[1:]
+			}
+		}
+		return rest
 	}
 	require.Fail(t, "no error-budget line in the metrics prose")
 	return nil
@@ -342,7 +352,7 @@ func TestMetricsJSONKindObjects(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{
 		"current_streak", "longest_streak", "adherence", "misses_in_window", "error_budget",
-		"gates", "anchors", "anchors_sunset", "ref",
+		"gates", "links", "anchors", "anchors_sunset", "ref",
 	}, keys, "every existing field, and no anchors_graduated without a graduation")
 	assert.JSONEq(t, metricsDocsAnchorsJSON, string(top["anchors"]))
 	assert.JSONEq(t, `[]`, string(top["anchors_sunset"]))

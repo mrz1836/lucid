@@ -439,5 +439,11 @@ func TestStreakUnaffectedByExcused(t *testing.T) {
 	statusOf := func(recs []DayRecord) Status {
 		return BuildStatus(StatusInput{Records: recs, Chain: chain, Loc: time.UTC})
 	}
-	assert.Equal(t, statusOf(withX), statusOf(withE))
+	// The excused summary is the one status field an excused link adds; every
+	// streak, window, budget and gate number is identical.
+	stX, stE := statusOf(withX), statusOf(withE)
+	assert.Nil(t, stX.Excused30d, "no excuse, no summary")
+	require.NotNil(t, stE.Excused30d, "the e ledger reports its excuses")
+	stE.Excused30d = nil
+	assert.Equal(t, stX, stE)
 }

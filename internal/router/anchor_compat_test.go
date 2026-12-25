@@ -68,6 +68,26 @@ const anchorCompatChainJSON = `{"current_streak":0,"longest_streak":0,` +
 	`{"length":60,"adherence":{"length":60,"adherence":0,"completed":0,"decided":0,"floor_days":0,"floor_day_ratio":0,"days_accounted":0}},` +
 	`{"length":90,"adherence":{"length":90,"adherence":0,"completed":0,"decided":0,"floor_days":0,"floor_day_ratio":0,"days_accounted":0}}],`
 
+// anchorCompatLinksJSON is the per-link block the metrics projection gained
+// with excused links: the scaffolded default chain's three links, in chain
+// order, with nothing recorded. It sits between gates and anchors; every byte
+// of anchorCompatChainJSON and of each case's anchors half is unchanged.
+const anchorCompatLinksJSON = `"links":[` +
+	`{"key":"journal","name":"One journal line","in_chain":true,"excusable":false,"recorded":0,"done":0,"floor":0,"skipped":0,"excused":0,"adherence":null,"excuses":[]},` +
+	`{"key":"dock","name":"Phone to charger","in_chain":true,"excusable":false,"recorded":0,"done":0,"floor":0,"skipped":0,"excused":0,"adherence":null,"excuses":[]},` +
+	`{"key":"read","name":"Read in bed","in_chain":true,"excusable":false,"recorded":0,"done":0,"floor":0,"skipped":0,"excused":0,"adherence":null,"excuses":[]}],`
+
+// anchorCompatLinkLines is the per-link block's prose for the same chain: it
+// follows the error-budget line and precedes the anchor lines.
+func anchorCompatLinkLines() []string {
+	return []string{
+		"Links, last 30 days:",
+		"  journal — no recorded days.",
+		"  dock — no recorded days.",
+		"  read — no recorded days.",
+	}
+}
+
 // TestAnchorCompatV1V2V3MetricsUnchanged pins the exact `lucid metrics`
 // projection — the prose lines and the JSON bytes — for a version 1, 2 and 3
 // anchors.json with no anchor event store present. It was written and frozen
@@ -147,12 +167,12 @@ func TestAnchorCompatV1V2V3MetricsUnchanged(t *testing.T) {
 			res, err := r.Metrics(now)
 			require.NoError(t, err)
 
-			wantLines := append(append([]string{}, chainLines...), tc.anchorLines...)
+			wantLines := append(append(append([]string{}, chainLines...), anchorCompatLinkLines()...), tc.anchorLines...)
 			assert.Equal(t, wantLines, res.Lines, "the prose projection is unchanged")
 
 			got, err := json.Marshal(res.Metrics)
 			require.NoError(t, err)
-			assert.Equal(t, anchorCompatChainJSON+tc.anchorsJSON, string(got),
+			assert.Equal(t, anchorCompatChainJSON+anchorCompatLinksJSON+tc.anchorsJSON, string(got),
 				"the JSON projection is byte-identical")
 
 			assert.NoFileExists(t, filepath.Join(home, "engine", "anchor_events.json"),
