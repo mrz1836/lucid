@@ -89,7 +89,8 @@ func (r *Router) Metrics(now time.Time) (MetricsResult, error) {
 // metricsLines renders the honest-number-paired practice-quality surface,
 // mirroring statusLines: the streak, the default 30-day adherence window with
 // its floor-day and accounted co-numbers, the longer gate windows, the
-// error-budget burn, and one line per active anchor in its kind's language
+// error-budget burn, the per-link block and any excuse-budget watch-outs
+// (linkBlockLines), and one line per active anchor in its kind's language
 // (anchorMetricsLine). No score theater, one line each.
 // windowLine/budgetLine/percent are shared with the status surface (same
 // package).
@@ -107,10 +108,83 @@ func metricsLines(m engine.Metrics) []string {
 		lines = append(lines, fmt.Sprintf("%d-day gate ", g.Length)+windowLine(g.Adherence))
 	}
 	lines = append(lines, budgetLine(m.ErrorBudget))
+	lines = append(lines, linkBlockLines(m.Links)...)
 	for _, a := range m.Anchors {
 		lines = append(lines, anchorMetricsLine(a))
 	}
 	return lines
+}
+
+// linkBlockLines renders the per-link block (the usage reference §metrics): the
+// `Links, last 30 days:` header, one indented line per row in block order with
+// each excuse's date and reason indented under its link, oldest first, then one
+// `Excuse budget:` line per row over the chain's optional budget. With no rows
+// there is no block. The block is read as recorded, never re-scored against the
+// current chain, so a key no longer in the chain keeps its row.
+func linkBlockLines(rows []engine.LinkWindow) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	lines := []string{fmt.Sprintf("Links, last %d days:", engine.LinkWindowDays)}
+	for _, w := range rows {
+		lines = append(lines, "  "+linkRowLine(w))
+		for _, e := range w.Excuses {
+			lines = append(lines, "    excused "+excuseDated(e.Date, e.Reason))
+		}
+	}
+	for _, w := range rows {
+		if w.ExcuseBudget != nil && w.ExcuseBudget.Over {
+			lines = append(lines, excuseBudgetLine(w.Key, *w.ExcuseBudget))
+		}
+	}
+	return lines
+}
+
+// linkRowLine renders one per-link row: the key (marked when it is no longer
+// in the chain), the four counts, and the per-link adherence with its own
+// numerator and denominator. A row whose every recorded day is excused reads
+// "adherence n/a", never a hollow or divide-by-zero figure, and a chain link
+// with nothing recorded in the window says so.
+func linkRowLine(w engine.LinkWindow) string {
+	label := w.Key
+	if !w.InChain {
+		label += " (no longer in the chain)"
+	}
+	if w.Recorded == 0 {
+		return label + " — no recorded days."
+	}
+	counts := fmt.Sprintf("done %d, floor %d, skipped %d, excused %d", w.Done, w.Floor, w.Skipped, w.Excused)
+	if w.Adherence == nil {
+		return fmt.Sprintf("%s — %s; adherence n/a — every recorded day excused.", label, counts)
+	}
+	return fmt.Sprintf("%s — %s; adherence %s (%d of %d).",
+		label, counts, percent(*w.Adherence), w.Done+w.Floor, w.Recorded-w.Excused)
+}
+
+// excuseDated renders one excused day as "<date>: <reason>", the reason
+// verbatim (proseReason); the metrics block and the weekly bundle each prefix
+// it. A reason left empty by a hand-edited record renders the date alone
+// rather than a dangling colon.
+func excuseDated(date, reason string) string {
+	reason = proseReason(reason)
+	if reason == "" {
+		return date
+	}
+	return date + ": " + reason
+}
+
+// proseReason renders a verbatim excuse reason for a one-line prose surface:
+// any line break becomes a space, so a reason can never split the line it sits
+// in. The stored reason — and every JSON surface — keeps it verbatim.
+func proseReason(reason string) string {
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(reason)
+}
+
+// excuseBudgetLine renders one link over its excuse budget — a Retro
+// watch-out, never a refusal.
+func excuseBudgetLine(key string, b engine.LinkExcuseBudget) string {
+	return fmt.Sprintf("Excuse budget: %s over — %d excused in the last %s against a budget of %d (a Retro watch-out).",
+		key, b.Used, countOf(b.WindowDays, "day"), b.PerLink)
 }
 
 // anchorMetricsLine renders one active anchor in its kind's language — the copy

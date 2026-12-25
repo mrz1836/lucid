@@ -21,11 +21,15 @@
 //     records whose joins are whole — every event targets a recorded anchor,
 //     every void target is legal, and no two-file write is half-written
 //     (engine-module.md §"Anchor event store").
+//   - chain: the Engine's chain.json keeps the excused-link load rules
+//     (error-states.md Ex-11) and its hygiene — a survival_link that names a
+//     link, unique link keys, and no field the schema does not know (a
+//     warning) (engine-module.md §chain.json).
 //   - links: relative Markdown links across the doc set resolve (a warning-
 //     level hygiene check, never a gate).
 //
 // The grep-style checks (public-boundary, diagnostic, sanctuary, links) run
-// over a repo root; the Ledger checks (schema, people-redirects, anchors) run
+// over a repo root; the Ledger checks (schema, people-redirects, anchors, chain) run
 // over a Ledger home through the storage adapter (people-identity only when the
 // identity log exists). Either half may be absent — `lucid validate` runs whatever
 // is present and says what it skipped.
@@ -60,6 +64,7 @@ const (
 	CheckPeopleRedirects = "people-redirects"
 	CheckPeopleIdentity  = "people-identity"
 	CheckAnchors         = "anchors"
+	CheckChain           = "chain"
 )
 
 // Finding is one issue the sweep surfaced. Path is repo-relative (grep checks)
@@ -112,7 +117,7 @@ func (r Report) count(s Severity) int {
 // Options selects what the sweep runs against. RepoRoot enables the grep
 // checks (public-boundary, diagnostic, sanctuary, links); an empty RepoRoot
 // skips them. Ledger enables the Ledger checks (schema, people-redirects,
-// anchors); a nil Ledger skips them.
+// anchors, chain); a nil Ledger skips them.
 // Denylist is the sanctuary subtree list the router enforces
 // (router.SanctuaryDenylist), passed in so validate stays decoupled from the
 // router package.
@@ -175,6 +180,12 @@ type LedgerSource interface {
 	// [CheckAnchors].
 	ReadAnchorsErr() (engine.AnchorLog, error)
 	ReadAnchorEventsErr() (engine.AnchorEventLog, error)
+	// ReadChainRawErr returns the Engine's chain.json bytes as written, with
+	// the read error; a missing file is an error wrapping fs.ErrNotExist (the
+	// chain check reads it as clean). The check parses the bytes itself, so
+	// it can report every rule and walk keys the loader ignores. It backs
+	// [CheckChain].
+	ReadChainRawErr() ([]byte, error)
 }
 
 // Run executes every enabled check and returns the merged report. It performs
@@ -222,8 +233,9 @@ func Run(opts Options) (Report, error) {
 
 // runLedgerChecks runs the Ledger half of the sweep — schema, people-redirects,
 // people-identity (only when the identity log exists, so a Ledger that never
-// wrote an identity fact validates exactly as it always has), and anchors —
-// appending each check that ran and its findings to rep.
+// wrote an identity fact validates exactly as it always has), anchors, and
+// chain (always, after anchors; a missing chain.json is clean) — appending
+// each check that ran and its findings to rep.
 func runLedgerChecks(rep *Report, src LedgerSource) error {
 	found, err := CheckLedgerSchema(src)
 	if err != nil {
@@ -250,6 +262,9 @@ func runLedgerChecks(rep *Report, src LedgerSource) error {
 
 	rep.Ran = append(rep.Ran, CheckAnchors)
 	rep.Findings = append(rep.Findings, CheckAnchorFiles(src)...)
+
+	rep.Ran = append(rep.Ran, CheckChain)
+	rep.Findings = append(rep.Findings, CheckChainFile(src)...)
 	return nil
 }
 

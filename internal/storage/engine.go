@@ -195,10 +195,16 @@ func (a *Adapter) FillEngineDayMode(dayID string, mode engine.Mode, declaredAt s
 // and rewrites the file, leaving every original field intact — the only
 // sanctioned mutation of a day record (engine-module.md §corrections[]). A
 // correction naming an immutable field is rejected before any write
-// (engine-module.md §Error states).
+// (engine-module.md §Error states), and so is one whose links and excuses
+// disagree: that refusal is the *engine.CorrectionExcusesError itself, its
+// Error the fixed Ex-12 copy, returned before the record is even read, so
+// no caller can write an inconsistent pair (error-states.md Ex-12).
 func (a *Adapter) AppendEngineCorrection(dayID string, corr engine.Correction) error {
 	if bad := engine.ImmutableCorrectionFields(corr); len(bad) > 0 {
 		return fmt.Errorf("storage: correction names immutable field(s) %s", strings.Join(bad, ", "))
+	}
+	if err := engine.ValidateCorrectionExcuses(corr); err != nil {
+		return err
 	}
 	rec, found, err := a.ReadEngineDay(dayID)
 	if err != nil {
@@ -256,13 +262,33 @@ func (a *Adapter) ReadEngineDays() ([]engine.DayRecord, error) {
 	return records, nil
 }
 
-// ReadChainConfig reads chain.json.
+// ReadChainConfig reads chain.json through [ParseChainConfig]: unknown
+// fields stay tolerated, and the only load-time rules are the excused-link
+// ones (error-states.md Ex-11). A broken rule is returned as the
+// *engine.ChainRuleError itself, so the caller can print its fixed copy; a
+// missing or undecodable file fails as it always has.
 func (a *Adapter) ReadChainConfig() (engine.ChainConfig, error) {
-	return readJSON[engine.ChainConfig](a.chainPath(), "chain.json")
+	raw, err := os.ReadFile(a.chainPath())
+	if err != nil {
+		return engine.ChainConfig{}, fmt.Errorf("storage: read chain.json: %w", err)
+	}
+	c, err := ParseChainConfig(raw)
+	if err != nil {
+		var rule *engine.ChainRuleError
+		if errors.As(err, &rule) {
+			return engine.ChainConfig{}, rule
+		}
+		return engine.ChainConfig{}, fmt.Errorf("storage: parse chain.json: %w", err)
+	}
+	return c, nil
 }
 
 // WriteChainConfig writes chain.json. It is used to stamp chain_start on
 // the first completed close-out; the file is otherwise hand-edited only.
+// The rewrite goes through the struct, so "excusable": true and
+// excuse_budget survive it, while an explicit "excusable": false is dropped
+// (omitempty) — absent and false mean the same thing (engine-module.md
+// §chain.json).
 func (a *Adapter) WriteChainConfig(c engine.ChainConfig) error {
 	content, err := marshalJSON(c)
 	if err != nil {

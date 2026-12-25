@@ -22,6 +22,29 @@ import (
 // optional override of the positional journal.
 const flagJournalFile = "journal-file"
 
+// flagExcuse and flagExcuseFile carry the reasons for links the compact form
+// marks e (excused) — engine-module.md §"Excused links". --excuse is
+// repeatable, one <link>:<reason> each; --excuse-file reads one
+// "link: reason" per line from a file (or stdin, when the path is "-"), so a
+// reason never meets the shell. Both are parsed by the same rules and
+// combine.
+const (
+	flagExcuse     = "excuse"
+	flagExcuseFile = "excuse-file"
+)
+
+// closeoutInputs is a close-out's off-command-line input, resolved once up
+// front in dispatchCloseout: stdin can be drained only once, so every
+// sub-form shares this single read rather than re-reading a flag. journal is
+// the --journal-file body when hasJournal is true; specs are every excuse
+// from --excuse and --excuse-file, parsed but not yet checked against the
+// chain.
+type closeoutInputs struct {
+	journal    string
+	hasJournal bool
+	specs      []engine.ExcuseSpec
+}
+
 // bootedRouter opens the Ledger, scaffolds it idempotently, and boots the
 // router so config clip warnings surface once — the shared setup every
 // stateful command runs before dispatch.
@@ -54,6 +77,7 @@ func bootedRouter(cmd *cobra.Command) (*router.Router, error) {
 //	lucid closeout backfill [yesterday|<YYYY-MM-DD>] dfx 3/tag <journal>
 //	lucid closeout --day @yesterday dfx 3/tag <journal>
 //	lucid closeout amend --day <grammar> --journal-file <path>   correct a sealed journal
+//	lucid closeout dex 4 <journal> --excuse stretch:travel       an excused link
 //
 // It scaffolds the Ledger on first use so capture never blocks on setup.
 //
@@ -69,9 +93,9 @@ func newCloseoutCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := bootedRouter(cmd)
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
-			return dispatchCloseout(cmd, r, args)
+			return closeoutRefusal(cmd, dispatchCloseout(cmd, r, args))
 		},
 	}
 	cmd.Flags().String(
@@ -84,7 +108,85 @@ func newCloseoutCmd() *cobra.Command {
 		"Read the journal line from this file (or - for stdin) instead of positional "+
 			"words, so shell metacharacters (& ; | ...) never reach the command line",
 	)
+	cmd.Flags().StringArray(
+		flagExcuse, nil,
+		"Reason for a link marked e (excused), as <link>:<reason>; repeatable, one per "+
+			"excused link, split on the first colon",
+	)
+	cmd.Flags().String(
+		flagExcuseFile, "",
+		"Read excuses from this file (or - for stdin), one \"link: reason\" per line, "+
+			"so a reason never meets the shell; combines with --excuse",
+	)
 	return cmd
+}
+
+// closeoutRefusal renders a close-out's typed refusals: an excused-link
+// refusal (error-states.md Ex-1 to Ex-9) is a usage error the root prints
+// once with the --help pointer, and a chain.json rule refusal (Ex-11) is
+// printed on stderr. Every other error passes through unchanged.
+func closeoutRefusal(cmd *cobra.Command, err error) error {
+	var excuse *engine.ExcuseError
+	if errors.As(err, &excuse) {
+		return newUsageError(cmd, err)
+	}
+	return emitChainRule(cmd, err)
+}
+
+// refuseExcuseConflicts refuses, before either file is read, the excuse
+// combinations that can never apply: --journal-file - with --excuse-file -
+// (stdin is read once, Ex-8), and any excuse with `skip`, which records no
+// link states (Ex-9).
+func refuseExcuseConflicts(cmd *cobra.Command, args []string) error {
+	flags := cmd.Flags()
+	if flags.Changed(flagJournalFile) && flags.Changed(flagExcuseFile) {
+		journalPath, _ := flags.GetString(flagJournalFile)
+		excusePath, _ := flags.GetString(flagExcuseFile)
+		if journalPath == stdinPath && excusePath == stdinPath {
+			return &engine.ExcuseError{Code: engine.ExcuseBothStdin}
+		}
+	}
+	excused := flags.Changed(flagExcuse) || flags.Changed(flagExcuseFile)
+	if excused && len(args) > 0 && args[0] == "skip" {
+		return &engine.ExcuseError{Code: engine.ExcuseWithSkip}
+	}
+	return nil
+}
+
+// readCloseoutInputs reads the journal file, then the excuse file, then
+// parses every excuse — the --excuse values first, then the file's lines. A
+// malformed excuse is refused here (Ex-4); whether the excuses agree with the
+// compact form and the chain is decided later, before any write.
+func readCloseoutInputs(cmd *cobra.Command) (closeoutInputs, error) {
+	journal, hasJournal, err := closeoutJournalOverride(cmd)
+	if err != nil {
+		return closeoutInputs{}, err
+	}
+	var fileBody string
+	hasFile := cmd.Flags().Changed(flagExcuseFile)
+	if hasFile {
+		path, _ := cmd.Flags().GetString(flagExcuseFile)
+		if fileBody, err = readBodyFile(flagExcuseFile, path, cmd.InOrStdin()); err != nil {
+			return closeoutInputs{}, fmt.Errorf("lucid closeout: %w", err)
+		}
+	}
+	values, _ := cmd.Flags().GetStringArray(flagExcuse)
+	specs := make([]engine.ExcuseSpec, 0, len(values))
+	for _, v := range values {
+		spec, perr := engine.ParseExcuseSpec(v, engine.ExcuseSourceFlag)
+		if perr != nil {
+			return closeoutInputs{}, perr
+		}
+		specs = append(specs, spec)
+	}
+	if hasFile {
+		fileSpecs, perr := engine.ParseExcuseFile(fileBody)
+		if perr != nil {
+			return closeoutInputs{}, perr
+		}
+		specs = append(specs, fileSpecs...)
+	}
+	return closeoutInputs{journal: journal, hasJournal: hasJournal, specs: specs}, nil
 }
 
 // dispatchCloseout parses the leading sub-word and routes to the matching
@@ -92,9 +194,15 @@ func newCloseoutCmd() *cobra.Command {
 // combining the two is a usage error rather than a silent pick between them.
 func dispatchCloseout(cmd *cobra.Command, r *router.Router, args []string) error {
 	now := clockNow()
-	// Read --journal-file once, up front: stdin can only be drained once, so
-	// every sub-form must share this single resolution rather than re-read it.
-	journalOverride, hasJournalFile, err := closeoutJournalOverride(cmd)
+	// The excuse combinations that can never apply are refused before either
+	// file is read (Ex-8, Ex-9).
+	if err := refuseExcuseConflicts(cmd, args); err != nil {
+		return err
+	}
+	// Read --journal-file and --excuse-file once, up front: stdin can only be
+	// drained once, so every sub-form must share this single resolution rather
+	// than re-read it.
+	in, err := readCloseoutInputs(cmd)
 	if err != nil {
 		return err
 	}
@@ -102,37 +210,37 @@ func dispatchCloseout(cmd *cobra.Command, r *router.Router, args []string) error
 	// requires --day, so leaving it later would route the request into
 	// runFlagBackfill and the amend path would be unreachable.
 	if len(args) > 0 && args[0] == "amend" {
-		return runCloseoutAmend(cmd, r, args, now, journalOverride, hasJournalFile)
+		return runCloseoutAmend(cmd, r, args, now, in)
 	}
-	if hasJournalFile && len(args) > 0 && args[0] == "skip" {
+	if in.hasJournal && len(args) > 0 && args[0] == "skip" {
 		return fmt.Errorf(
 			"lucid closeout: --%s has no meaning with `skip` — a recorded miss carries no journal",
 			flagJournalFile,
 		)
 	}
 	if dayArg, _ := cmd.Flags().GetString(flagDay); strings.TrimSpace(dayArg) != "" {
-		return runFlagBackfill(cmd, r, args, dayArg, now, journalOverride, hasJournalFile)
+		return runFlagBackfill(cmd, r, args, dayArg, now, in)
 	}
 	if len(args) > 0 && args[0] == "skip" {
 		return runCloseout(cmd, r, router.CloseoutRequest{Now: now, Skip: true, Source: sourceCLI, Harness: sourceCLI})
 	}
 	if len(args) > 0 && args[0] == "backfill" {
-		return runPositionalBackfill(cmd, r, args[1:], now, journalOverride, hasJournalFile)
+		return runPositionalBackfill(cmd, r, args[1:], now, in)
 	}
 	forceToday := len(args) > 0 && args[0] == "today"
 	if forceToday {
 		args = args[1:]
 	}
-	links, capacity, tag, journal, err := parseCompactArgs(r, args)
+	c, err := parseCompactArgs(r, args, in.specs)
 	if err != nil {
 		return err
 	}
-	journal, err = applyJournalOverride(journal, journalOverride, hasJournalFile)
+	journal, err := applyJournalOverride(c.journal, in.journal, in.hasJournal)
 	if err != nil {
 		return err
 	}
 	return runCloseout(cmd, r, router.CloseoutRequest{
-		Now: now, Links: links, Capacity: capacity, LimiterTag: tag, Journal: journal,
+		Now: now, Links: c.links, Excuses: c.excuses, Capacity: c.capacity, LimiterTag: c.tag, Journal: journal,
 		ForceToday: forceToday, Source: sourceCLI, Harness: sourceCLI,
 	})
 }
@@ -189,23 +297,36 @@ func runCloseout(cmd *cobra.Command, r *router.Router, req router.CloseoutReques
 	return emitReceipt(cmd, id, res.LogicalDate, res.Ack)
 }
 
-// runCloseoutAmend backs `lucid closeout amend --day <grammar> --journal-file
-// <path>`: it supersedes a sealed day's displayed journal while every
-// Engine-critical field (link states, capacity, streak) stays immutable. Both
-// flags are required and there is nothing else to give — the corrected journal
-// arrives off the command line through the shared reader (so no shell
-// metacharacter can truncate it, the exact failure this surface closes), and the
-// day is named explicitly rather than inferred. journalOverride/hasJournalFile
-// are the --journal-file value already resolved once up in dispatchCloseout: a
-// "-" path drains stdin and cannot be read twice. Errors are emitted to stderr
-// because the root sets SilenceErrors, so the router's reason (missing day, skip
-// record, future date) reaches the user and not just the exit code.
-func runCloseoutAmend(cmd *cobra.Command, r *router.Router, args []string, now time.Time, journalOverride string, hasJournalFile bool) error {
+// runCloseoutAmend backs `lucid closeout amend --day <grammar>` with
+// `--journal-file <path>`, `--excuse <link>:<reason>` / `--excuse-file`, or
+// both. A journal amend supersedes a sealed day's displayed journal; an excuse
+// amend turns a skipped excusable link into excused (engine-module.md
+// §"Excused links") — the only link-state change a sealed day accepts. Done,
+// floor and capacity stay immutable: `amend` takes no positional words, so no
+// compact form or capacity can reach it. The corrected journal and the
+// excuses arrive off the command line through the shared reader (so no shell
+// metacharacter can truncate them), and the day is named explicitly rather
+// than inferred. in carries the inputs already resolved once up in
+// dispatchCloseout: a "-" path drains stdin and cannot be read twice.
+//
+// A refused amend (error-states.md Ex-10) and the router's other reasons
+// (missing day, skip record, future date) are emitted to stderr with exit 1,
+// because the root sets SilenceErrors. An excused-link refusal (Ex-1, Ex-2,
+// Ex-4, Ex-6, Ex-7) and a chain.json rule (Ex-11) are left to the command's
+// refusal tail, which renders each once.
+func runCloseoutAmend(cmd *cobra.Command, r *router.Router, args []string, now time.Time, in closeoutInputs) error {
 	dayArg, _ := cmd.Flags().GetString(flagDay)
-	if strings.TrimSpace(dayArg) == "" || !hasJournalFile {
+	hasDay := strings.TrimSpace(dayArg) != ""
+	excused := len(in.specs) > 0
+	switch {
+	case !in.hasJournal && !excused:
+		return emitErr(cmd, &engine.AmendExcuseError{Cause: engine.AmendNoSource})
+	case !hasDay && !excused:
 		return emitErr(cmd, fmt.Errorf(
 			"lucid closeout amend: --%s and --%s are both required", flagDay, flagJournalFile,
 		))
+	case !hasDay:
+		return emitErr(cmd, &engine.AmendExcuseError{Cause: engine.AmendNoSource})
 	}
 	// The corrected journal comes from --journal-file; trailing words after
 	// `amend` are an unexpected second source, so refuse rather than ignore them.
@@ -216,17 +337,35 @@ func runCloseoutAmend(cmd *cobra.Command, r *router.Router, args []string, now t
 		))
 	}
 	res, err := r.AmendCloseout(router.AmendCloseoutRequest{
-		Now: now, DayArg: dayArg, Journal: journalOverride, Source: sourceCLI, Harness: sourceCLI,
+		Now: now, DayArg: dayArg, Journal: in.journal, Excuses: in.specs, Source: sourceCLI, Harness: sourceCLI,
 	})
 	if err != nil {
-		return emitErr(cmd, err)
+		return emitAmendErr(cmd, err)
 	}
-	return emitReceipt(cmd, res.NewRawID, res.LogicalDate, res.Ack)
+	// An excuse-only amend writes no journal raw entry, so the day-record id is
+	// the stable receipt, as for a skip.
+	id := res.NewRawID
+	if id == "" {
+		id = res.DayID
+	}
+	return emitReceipt(cmd, id, res.LogicalDate, res.Ack)
+}
+
+// emitAmendErr prints an amend's runtime refusal on stderr, leaving the typed
+// refusals the command's tail renders — an excused-link refusal and a
+// chain.json rule — unprinted here, so none is printed twice.
+func emitAmendErr(cmd *cobra.Command, err error) error {
+	var excuse *engine.ExcuseError
+	var rule *engine.ChainRuleError
+	if errors.As(err, &excuse) || errors.As(err, &rule) {
+		return err
+	}
+	return emitErr(cmd, err)
 }
 
 // runPositionalBackfill parses an optional leading target then executes the
 // backfill — the `closeout backfill [yesterday|<date>] …` form, unchanged.
-func runPositionalBackfill(cmd *cobra.Command, r *router.Router, args []string, now time.Time, journalOverride string, hasJournalFile bool) error {
+func runPositionalBackfill(cmd *cobra.Command, r *router.Router, args []string, now time.Time, in closeoutInputs) error {
 	var target *time.Time
 	var yesterday bool
 	if len(args) > 0 {
@@ -245,7 +384,7 @@ func runPositionalBackfill(cmd *cobra.Command, r *router.Router, args []string, 
 			}
 		}
 	}
-	return runBackfill(cmd, r, args, target, yesterday, now, journalOverride, hasJournalFile)
+	return runBackfill(cmd, r, args, target, yesterday, now, in)
 }
 
 // runFlagBackfill executes the `--day` alias. It rejects every combination that
@@ -254,7 +393,7 @@ func runPositionalBackfill(cmd *cobra.Command, r *router.Router, args []string, 
 // rather than quietly preferring one of them. The bare `backfill` sub-word is
 // allowed through as redundant-but-consistent: it names the path the flag
 // already routes onto, without naming a day.
-func runFlagBackfill(cmd *cobra.Command, r *router.Router, args []string, dayArg string, now time.Time, journalOverride string, hasJournalFile bool) error {
+func runFlagBackfill(cmd *cobra.Command, r *router.Router, args []string, dayArg string, now time.Time, in closeoutInputs) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "skip", "today":
@@ -278,7 +417,7 @@ func runFlagBackfill(cmd *cobra.Command, r *router.Router, args []string, dayArg
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
 		return err
 	}
-	return runBackfill(cmd, r, args, target, yesterday, now, journalOverride, hasJournalFile)
+	return runBackfill(cmd, r, args, target, yesterday, now, in)
 }
 
 // positionalBackfillTarget reports whether tok is the target slot of the
@@ -331,19 +470,19 @@ func resolveCloseoutDay(dayArg string, now time.Time) (target *time.Time, yester
 // of the positional form and the `--day` alias, so the two cannot drift.
 func runBackfill(
 	cmd *cobra.Command, r *router.Router, args []string,
-	target *time.Time, yesterday bool, now time.Time, journalOverride string, hasJournalFile bool,
+	target *time.Time, yesterday bool, now time.Time, in closeoutInputs,
 ) error {
-	links, capacity, tag, journal, err := parseCompactArgs(r, args)
+	c, err := parseCompactArgs(r, args, in.specs)
 	if err != nil {
 		return err
 	}
-	journal, err = applyJournalOverride(journal, journalOverride, hasJournalFile)
+	journal, err := applyJournalOverride(c.journal, in.journal, in.hasJournal)
 	if err != nil {
 		return err
 	}
 	res, err := r.Backfill(router.BackfillRequest{
-		Now: now, Target: target, Yesterday: yesterday, Links: links, Capacity: capacity,
-		LimiterTag: tag, Journal: journal, Source: sourceCLI, Harness: sourceCLI,
+		Now: now, Target: target, Yesterday: yesterday, Links: c.links, Excuses: c.excuses, Capacity: c.capacity,
+		LimiterTag: c.tag, Journal: journal, Source: sourceCLI, Harness: sourceCLI,
 	})
 	if err != nil {
 		return err
@@ -362,19 +501,41 @@ func parseBackfillDate(tok string) (*time.Time, bool) {
 	return nil, false
 }
 
-// parseCompactArgs joins the remaining args and parses the compact form.
-// Empty args (a bare `lucid closeout`) yield no links — a caller that
-// wants a real record supplies the compact form.
-func parseCompactArgs(r *router.Router, args []string) (links map[string]string, capacity int, tag, journal string, err error) {
+// compactClose is a parsed compact form with its excuses resolved: the link
+// states, the capacity and its optional limiter tag, the positional journal,
+// and the reasons for the excused links (nil when none is excused).
+type compactClose struct {
+	links    map[string]string
+	capacity int
+	tag      string
+	journal  string
+	excuses  map[string]string
+}
+
+// parseCompactArgs joins the remaining args, parses the compact form, and
+// resolves the excuses against the parsed link states and the chain
+// (engine-module.md §"Excused links"), so an excused-link refusal is decided
+// before the router writes anything. Empty args (a bare `lucid closeout`)
+// yield no links — a caller that wants a real record supplies the compact
+// form.
+func parseCompactArgs(r *router.Router, args []string, specs []engine.ExcuseSpec) (compactClose, error) {
 	joined := strings.TrimSpace(strings.Join(args, " "))
 	if joined == "" {
-		return nil, 0, "", "", fmt.Errorf(
+		return compactClose{}, fmt.Errorf(
 			"lucid closeout: supply the compact form, e.g. `closeout dfx 3/wrist <journal line>`",
 		)
 	}
 	chain, err := r.Chain()
 	if err != nil {
-		return nil, 0, "", "", err
+		return compactClose{}, err
 	}
-	return engine.ParseCompact(chain, joined)
+	links, capacity, tag, journal, err := engine.ParseCompact(chain, joined)
+	if err != nil {
+		return compactClose{}, err
+	}
+	excuses, err := engine.ResolveExcuses(chain, links, specs)
+	if err != nil {
+		return compactClose{}, err
+	}
+	return compactClose{links: links, capacity: capacity, tag: tag, journal: journal, excuses: excuses}, nil
 }

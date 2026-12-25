@@ -155,15 +155,16 @@ superseded *only* for these three sends.
 
 | Command | Plan | Writes |
 |---------|------|--------|
-| `/closeout` | Deterministic guided close-out (see sequence below). No agents. | `engine/days/<day-id>.json`; one raw entry via `storage.write_raw` (`command: /closeout`); `sessions/<sid>.json`; rebuilt `engine/status.json` |
+| `/closeout` | Deterministic guided close-out (see sequence below). No agents. A link `chain.json` marks excusable may be recorded as **excused** (`e`), always with a reason from `--excuse <link>:<reason>` (repeatable) or `--excuse-file <path\|->` — §"Excused links". | `engine/days/<day-id>.json` (with an `excuses` map when a link is excused); one raw entry via `storage.write_raw` (`command: /closeout`); `sessions/<sid>.json`; rebuilt `engine/status.json` |
 | `/mode <green\|yellow\|red> [--day <date>]` | Declare today's mode. Rejected after today's bell time (engine §2: fixed at the Bell; no retroactive amendment). `--day` is **gap-fill only** — see §"`/mode --day` gap-fill" below. | `engine/days/<day-id>.json` (mode field, append-style: first declaration wins after bell) |
-| `/status` | Read-only: current streak, rolling adherence vs declared mode — always co-presented with the floor-day ratio and raw days-accounted (the **honest-number pairing**, engine §3) — error-budget burn, days to next gate; plus `stake_owed` when a breach has outlived the stake execution window (engine §4; **plumbed but reserved in the MVP** — see the tripwire's L3 note in step 5), and "witness lapsed — L2 disarmed" while the witness contract is lapsed (see §`witness.json`). This is the MVP's **L0 ambient surface**. | None |
+| `/status` | Read-only: current streak, rolling adherence vs declared mode — always co-presented with the floor-day ratio and raw days-accounted (the **honest-number pairing**, engine §3) — error-budget burn, days to next gate; plus `stake_owed` when a breach has outlived the stake execution window (engine §4; **plumbed but reserved in the MVP** — see the tripwire's L3 note in step 5), and "witness lapsed — L2 disarmed" while the witness contract is lapsed (see §`witness.json`). When any link was excused in the trailing 30 days it adds one excused line — the count and the dated reasons — and `excused_30d` in `--json` (§"Excused links"). This is the MVP's **L0 ambient surface**. | None |
 | `/closeout skip` | Records an explicit miss for the logical day (honest zero, distinct from silence — silence is what the dead-man tripwire detects). | `engine/days/<day-id>.json` with `missed: true` |
-| `/closeout backfill [yesterday\|<YYYY-MM-DD>] [<compact form>]` (also `--day <date>`, an alias onto the same path) | Creates or corrects a record for a recent past day — the chain **ran** but went unrecorded (P10's text-to-self path, now with a command). Deterministic; accepts the same compact form as `/closeout`. See sequence below. | `engine/days/<day-id>.json` (created with `"backfilled": true`, or a `corrections[]` append); one raw entry via `storage.write_raw` (`command: /closeout backfill`); rebuilt `engine/status.json` |
+| `/closeout backfill [yesterday\|<YYYY-MM-DD>] [<compact form>]` (also `--day <date>`, an alias onto the same path) | Creates or corrects a record for a recent past day — the chain **ran** but went unrecorded (P10's text-to-self path, now with a command). Deterministic; accepts the same compact form as `/closeout`, `e` and the `--excuse` / `--excuse-file` reasons included (§"Excused links"). See sequence below. | `engine/days/<day-id>.json` (created with `"backfilled": true`, or a `corrections[]` append; either carries `excuses` when a link is excused); one raw entry via `storage.write_raw` (`command: /closeout backfill`); rebuilt `engine/status.json` |
+| `/closeout amend --day <grammar> (--journal-file <path> \| --excuse <link>:<reason> \| --excuse-file <path\|->)` | Corrects a **sealed** day by appending one correction — never a rewrite. `--day` reads the shared date grammar. `--journal-file` supersedes the displayed journal line with a fresh raw entry; links, capacity and the streak are untouched and no status rebuild runs. `--excuse` / `--excuse-file` turns a **skipped** excusable link into excused, with its reason, within `backfill_window_days` — the only link-state change a sealed day accepts (§"Excused links"); `--journal-file` is optional when an excuse is given, and the two combine into one correction. Deterministic, no model in the path. | `engine/days/<day-id>.json` (one `corrections[]` append); with `--journal-file`, one raw entry via `storage.write_raw` (`command: /closeout amend`); with an excuse, rebuilt `engine/status.json` |
 | `/storm <clause-label\|unwritten> [--day <date>]` | Declare a storm citing a Charter clause label (registered in `storm.json`) or `unwritten` (engine §4). Stands only on witness confirmation within the confirmation window (72 hours); ambush windows enter automatically from their `storm.json` dates, no per-event confirmation. Ack while pending: `storm declared (<label>) — pending witness confirmation (72h).` Ack once standing: `storm standing through <date> (<label>) — undeclared days default to red; the stake is stayed; contact continues.` Renewal is the same command re-issued before expiry, once. | `engine/storm.json` (append-only `history[]`); rebuilt `engine/status.json` |
 | `/storm end [--day <date>]` | End a standing storm early; expiry at the duration bound is otherwise automatic. Breach math resets at exit (engine §4). | `engine/storm.json` (append-only `history[]`); rebuilt `engine/status.json` |
 | `/profile <name>` | Switch to a named clock profile defined in `chain.json` (definitions change only at a Retro — engine §2). Sticky, recorded, **effective from the next logical day, never the current one**; the outgoing day completes under the clocks that started it. | `engine/profile.json` (append-only `history[]`) |
-| `metrics` (read; CLI `lucid metrics [--json]`) | Read-only **practice-quality** rollup: current/longest streak, 30-day adherence (co-presented with its honest co-numbers) **plus the 30/60/90 gate rollups in `--json`**, misses in window, error-budget burn, and one line per active anchor **in its kind's language** — days since for a `milestone`, days since the last slip for a `quit`, the allowance spent for a `limit`, days running beside the windowed kept-of-accounted days for a `habit` (§"Anchor event store (`anchor_events.json`)"). Assembled from existing Engine folds (`ComputeStreaks`, the adherence/error-budget windows) — no new chain math; the only new arithmetic is the anchor math (the days-since day count and the per-kind fold), a pure function of the two anchor files that never touches the chain numbers. | None (silent scaffold only) |
+| `metrics` (read; CLI `lucid metrics [--json]`) | Read-only **practice-quality** rollup: current/longest streak, 30-day adherence (co-presented with its honest co-numbers) **plus the 30/60/90 gate rollups in `--json`**, misses in window, error-budget burn, and one line per active anchor **in its kind's language** — days since for a `milestone`, days since the last slip for a `quit`, the allowance spent for a `limit`, days running beside the windowed kept-of-accounted days for a `habit` (§"Anchor event store (`anchor_events.json`)"). It also carries the **per-link block**: for every link over the same 30-day window, done / floor / skipped / excused counts, per-link adherence, the dated excuse reasons, and an excuse-budget flag when `chain.json` sets one (§"Excused links"). Assembled from existing Engine folds (`ComputeStreaks`, the adherence/error-budget windows) — no new day math; the only new arithmetic is the per-link block (a pure count over the window's folded day records that never changes a day-level number) and the anchor math (the days-since day count and the per-kind fold), a pure function of the two anchor files that never touches the chain numbers. | None (silent scaffold only) |
 | `anchor add <label> <date> [note] [--kind <kind>] [--allowance N --window D] [--note-file <path>]` (record; CLI `lucid anchor add`) | Record a dated **anchor** to the append-only anchors store. `<date>` reads the shared date grammar ([`../usage/commands.md`](../usage/commands.md#backdating-with---day)) with two documented carve-outs: a **future date is accepted** (an anchor may be a forward commitment — the CLI's only surface with no future ceiling), and a **partial date is rejected** (a "days since" count needs a real day, never a guessed January 1st). **Latest record per identity wins**: the append reuses the id of the **active** anchor holding that label (a correction), and mints a new id only when none does — a first use, or a label whose only holder was sunset. **Without `--kind` the verb is exactly what it has always been** — a `milestone` (the default kind) and no event. **`--kind <kind>`** (`milestone`, `quit`, `limit`, `habit`) records the same v3 definition plus the anchor's first `kind` event (with `--allowance`/`--window` for a `limit`, `--window` optionally for a `habit`); it is a two-file verb, written **intent → `kind` event → definition**. `--kind` on a label an active anchor already holds is rejected (reclassify with `anchor kind`). `--note-file` supplies the note off the command line. Deterministic, no model in the path. | `engine/anchors.json` (append-only `history[]`); with `--kind`, first `engine/anchor_events.json` (a pair intent, then the `kind` event) |
 | `anchor sunset <label> [reason] [--reason-file <path>] [--graduated]` (record; CLI `lucid anchor sunset`) | Retire an anchor from the counting surfaces without deleting anything: appends one full mirror of the anchor plus `state: "sunset"`, carrying the anchor's own `date` and the optional reason in `note`. The anchor leaves `metrics` prose, `anchors[]`, and the kind-aware witness watch-outs, and appears in `metrics --json` → `anchors_sunset[]`. **`--graduated`** retires it as *graduated* — "this became who I am", not an abandoned sunset — and is a two-file verb, written **intent → `graduate` event → the same plain v3 sunset record**: never a new `state` value, because an older binary's `IsSunset` reads any other state as active. A graduated anchor appears in `anchors_graduated[]` instead of `anchors_sunset[]`; an older binary shows an ordinary sunset. Rejects an unrecorded label (naming the recorded ones), an already-sunset one, or an anchor whose two-file write is unfinished ([`error-states.md`](error-states.md) An-13 — retrying that write finishes it), before any write; `--graduated` also needs a durable id (An-5). Echo-and-confirm tier for `--graduated`. Deterministic, no model in the path. | `engine/anchors.json` (append-only `history[]`); with `--graduated`, first `engine/anchor_events.json` (a pair intent, then the `graduate` event) |
 | `anchor rename <label> <new-label>` (record; CLI `lucid anchor rename`) | Change an active anchor's display name, keeping its id, date, note and running day count — one append under the same id. Against a **legacy (id-less) anchor** it writes a **pair** in a single write: an id-less sunset stub retiring `legacy:<old-label>`, plus a new id-bearing record carrying the original date and note under the new name. An anchor's kind and events key on its id, so they follow a rename untouched, for every kind. Rejects an unrecorded, already-sunset, identical, or actively-held target label, or an anchor whose two-file write is unfinished (An-13), before any write. Deterministic, no model in the path. | `engine/anchors.json` (append-only `history[]`) |
@@ -196,6 +197,13 @@ and making edits slightly effortful is the point.
 2. If a day record already exists with `completed: true` → say so,
    stop (idempotent).
 3. Prompt once per link, in chain order: `done / floor / skipped`.
+   A link `chain.json` marks excusable prompts
+   `done / floor / skipped / excused` instead —
+   `<Name> — done / floor / skipped / excused (say why)?` — and takes the
+   reason inline in the same answer (`excused — travel`). At most **one**
+   follow-up question, `Reason for excusing <Name>?`, collects any
+   excused link's missing reason, so the flow stays within the links + 3
+   prompt budget (§"Excused links").
    Single message with reaction-or-reply shorthand is fine; the hard
    budget is **two minutes**, enforced by design (one prompt per link,
    no free-form negotiation).
@@ -221,14 +229,24 @@ accepts a single message, no prompts:
 ```
 
 — one character per link in chain order (`d` done, `f` floor,
-`x` skipped), capacity digit with optional `/tag`, then the journal
-line. The guided flow is the default; the compact form exists because
+`x` skipped, `e` excused), capacity digit with optional `/tag`, then
+the journal line. The guided flow is the default; the compact form exists because
 the two-minute budget is a ceiling, not a target, and on the worst
 nights the difference between one message and five prompts is the
 difference between a record and a miss. Both forms write identical
 records; the parser is deterministic (a script, per
 [`claude-code-workflow.md`](claude-code-workflow.md) §"Deterministic
 scripts").
+
+`e` is accepted only on a link `chain.json` marks excusable, never on
+the survival link, and always with a reason — given off the compact
+string, by `--excuse <link>:<reason>` or `--excuse-file <path|->`
+(§"Excused links"). With the synthetic chain `read` (survival) /
+`stretch` (excusable) / `lights-out`:
+
+```
+/closeout dex 4 Quiet night away. --excuse stretch:travel
+```
 
 ### `/closeout backfill` sequence
 
@@ -278,6 +296,165 @@ with the in-progress day before the rollover and reads as out of window.
 Passing `--day` alongside anything that names its own day — the
 positional `backfill <target>` form, or the `skip` / `today` sub-forms —
 is a usage error: two targets, one intent.
+
+### Excused links
+
+An **excused** link — compact char `e`, stored status `excused` — is a
+deliberate, reasoned "not tonight" on a link the chain allows to be
+excused: the guest room where a link physically cannot be done, the
+night away. It is distinct from `x` and from `f`: a skip is a miss, a
+floor is a completion, and an excused link is a decision with a stated
+reason. [`../engine.md`](../engine.md) §2 places it among the relief
+valves — the Retro enables it per link, and every use carries its why.
+
+**Which links.** A link is excusable only when `chain.json` marks it
+`"excusable": true` (§"`chain.json`"), and the survival link never is —
+the day counts on it. Like every field in that file, the mark changes
+only at a Retro. With no link marked, `e` is refused on every link, so a
+chain that never opts in records exactly as before.
+
+**Reasons are mandatory.** Every `e` carries a reason, or the close-out
+is refused and nothing is written. Reasons travel off the compact
+string:
+
+* `--excuse <link>:<reason>` — repeatable; split on the **first** `:`,
+  so a reason may itself contain a colon.
+* `--excuse-file <path|->` — one `link: reason` per line, split by the
+  same rule; blank lines are skipped; `-` reads stdin. It combines with
+  `--excuse`. Stdin is single-use: `--journal-file -` together with
+  `--excuse-file -` is refused (Ex-8), so one of the two goes in a file.
+  A reason in a file never meets the shell, so its metacharacters arrive
+  whole.
+
+A reason is trimmed of surrounding whitespace, must not be empty, and is
+then stored verbatim. Naming the same link twice across either source,
+giving a reason for a link not marked `e`, and naming a link the chain
+does not have are each refused. An `--excuse-file` holding one excuse:
+
+```
+stretch: guest room
+```
+
+**Validated at write time, never reinterpreted.** `e` is checked against
+`chain.json` as it stands when the record is written; a backfill reads
+the current file too. A past `excused` stays excused, with its reason,
+in every read — even after the link loses `excusable`, is removed, or is
+reordered at a Retro. Records are never re-scored against a later chain.
+
+**Scoring.**
+
+* **Completion and the streak are unchanged.** Both read the survival
+  link alone, and the survival link is never excused, so an excused link
+  can neither make nor break a day. The error budget, the gates and the
+  7- and 30-day adherence count days, not links, and are unchanged too.
+* **An excused link is neutral for floor_day: a day with only d and e is a full day, not a floor day.**
+  `floor_day` stays "any present link ran at `f`" — a day with `f` and
+  `e` is still a floor day.
+* **Per-link adherence** is the one new per-link number, computed over a
+  window:
+
+  `adherence = (done + floor) / (recorded - excused)`
+
+  where `recorded` counts the days in the window on which that link has a
+  `done`, `floor`, `skipped` or `excused` state. An excused link counts
+  as neither done nor a miss. When the denominator is 0 — every recorded
+  day excused, or nothing recorded — adherence is not applicable (`null`
+  in JSON, "adherence n/a" in prose), never a divide-by-zero. Because the
+  denominator counts only the days a link has a state, a link added or
+  removed mid-window is scored over the days it existed, and no link key
+  is ever hardcoded.
+
+**Never silent.** Excused links show on every local surface; the
+[usage reference](../usage/README.md) pins the exact output in its
+closeout, metrics, status and day sections:
+
+* **`metrics`** (human and `--json`) — the per-link block over its 30-day
+  window: every current link in chain order, then any key found only in
+  past records, marked as no longer in the chain; for each, done / floor
+  / skipped / excused counts, per-link adherence, the dated reasons, and
+  the excuse-budget flag below.
+* **The weekly reflection bundle** carries that block through its
+  `Metrics` projection, so Retro analysis reads excused apart from
+  misses.
+* **`/status`** — one excused summary line and `excused_30d` (the count
+  and the dated reasons over the trailing 30 days), both present only
+  when something was excused.
+* **`lucid day`** — that day's link states, with each excused link's
+  reason.
+* **The witness report** — per-link excused **counts only**. Reasons
+  never reach the witness or the model that writes the report: they are
+  stripped at the report's input seam, the same rule as `limiter_tag`.
+
+**Excuse budget — a flag, never a refusal.** `chain.json`
+`"excuse_budget": {"per_link": N, "window_days": D}` is optional, and
+absent means off. When set, a link whose excused days within the
+trailing `window_days` exceed `per_link` is flagged in `metrics` (and
+`--json`) and in the weekly bundle as a Retro watch-out:
+
+```
+Excuse budget: stretch over — 3 excused in the last 30 days against a budget of 2 (a Retro watch-out).
+```
+
+The close-out is always accepted: refusing a truthful record would
+defeat the point.
+
+**Acks.** When at least one link is excused, the close-out and backfill
+acks append ` Excused: stretch.` (link keys, in chain order). An
+idempotent "Already closed out" that was given excuses appends
+` To excuse a skipped link on a sealed day: lucid closeout amend --day <date> --excuse <link>:<reason>.`
+Every other ack is unchanged.
+
+**The narrow amend.**
+`closeout amend --day <grammar> --excuse <link>:<reason>` (or
+`--excuse-file <path|->`) turns a **skipped** excusable link on a sealed
+day into excused — the forgotten "that skip was deliberate". It is the
+only change a sealed day's link states accept:
+
+* **`x` → `e` only.** A done or floor link, an already-excused link, a
+  non-excusable link, the survival link and the capacity all stay as
+  recorded, and each attempt is refused; a positional compact form or a
+  capacity is refused too, because `amend` takes no positional words.
+* **The window** is 0 to `backfill_window_days` days back (default 7),
+  counted from today's logical day, so tonight's sealed day can be
+  amended.
+* **`--journal-file` is optional** when an excuse is given; given
+  together, both land in the same correction.
+* **One correction.** It appends exactly one `corrections[]` entry
+  carrying the full new `links` and `excuses` maps (plus `raw_entry_id`
+  when a journal was also given), then rebuilds `status.json`.
+  Completion, the streak, `floor_day` and capacity cannot change: the
+  survival link is never excusable, and excused is neutral for
+  `floor_day`.
+* **Acks:** `Excused stretch for 2026-12-20.`; several links read
+  `Excused <link>, <link> for <date>.`, in chain order; with a journal,
+  `Amended the journal and excused stretch for 2026-12-20.` The `--json`
+  receipt is the new raw entry's id when a journal was written, else the
+  day id.
+
+The journal-only amend (`--journal-file` alone) is unchanged: no window
+and no status rebuild.
+
+**Corrections.** `excuses` folds with `links` (§"Day record"): a
+correction that names `links` replaces both maps. A correction whose
+`links` and `excuses` disagree is refused before it is written.
+
+**Older binaries.** An older `lucid` ignores `excuses` on a day record
+and `excusable` / `excuse_budget` in `chain.json`, and reads `excused`
+as an unrecognized non-survival status. That is harmless: completion
+reads the survival link, which is never excused, so an older binary
+computes the same completion, streak and error budget.
+
+**Refusals.** Every refusal is deterministic and agent-free, and is
+decided before any write — a refused close-out, backfill or amend leaves
+no raw entry, session or day record behind. The trigger, fixed copy,
+exit class and remedy of each are [`error-states.md`](error-states.md)
+§"Excused links", Ex-1 to Ex-12: `e` on a non-excusable link (Ex-1) or
+on the survival link (Ex-2); `e` with no reason (Ex-3); a malformed
+excuse or an empty reason (Ex-4); a reason for a link not marked `e`
+(Ex-5); an unknown link (Ex-6); the same link twice (Ex-7); both stdin
+readers (Ex-8); an excuse with `skip` (Ex-9); an amend that cannot
+apply (Ex-10); a `chain.json` `excusable` / `excuse_budget` rule broken
+at load (Ex-11); and a correction whose maps disagree (Ex-12).
 
 ### `/mode --day` gap-fill
 
@@ -408,6 +585,41 @@ alignment: when the survival link is the journal, the close-out's one
 line *is* the Red-day floor, so the worst day costs one sentence.
 `away_mode`, when set, names which links compress and what counts as
 the floor (engine §5) — floor nights in Away Mode count as completions.
+
+**Excusable links (optional).** A link may carry `"excusable": true`
+(default `false`; absent means `false`): that link may be recorded as
+excused on a given night, with a stated reason (§"Excused links"). The
+survival link can never be excusable. An optional top-level
+`"excuse_budget": {"per_link": N, "window_days": D}` flags a link whose
+excuses are becoming a habit; both fields are required positive whole
+numbers, and absent means off. Like every field here, both change only
+at a Retro. A synthetic excerpt that opts one link in (the other fields
+are as above):
+
+```json
+{
+  "links": [
+    {"key": "read",       "name": "Read in bed", "floor": "one page"},
+    {"key": "stretch",    "name": "Stretch",     "floor": "one stretch", "excusable": true},
+    {"key": "lights-out", "name": "Lights out",  "floor": "lights off by midnight"}
+  ],
+  "survival_link": "read",
+  "excuse_budget": {"per_link": 2, "window_days": 30}
+}
+```
+
+Loading enforces only these new rules, each with a clear message
+([`error-states.md`](error-states.md) Ex-11): the survival link marked
+`"excusable": true`, an `excusable` that is not `true` or `false`, and an
+`excuse_budget` field that is missing or not a positive whole number.
+Unknown fields stay tolerated, so loading is never stricter for a chain
+that loads today. `lucid validate`'s `chain` check reports the same rules
+and adds hygiene the loader never enforces: an unknown field (a warning),
+a `survival_link` that names no link, and duplicate link keys (errors).
+The one-time `chain_start` stamp rewrites this file through the same
+schema: `"excusable": true` and `excuse_budget` survive it, while an
+explicit `"excusable": false` is dropped — absent and `false` mean the
+same thing.
 
 ### `witness.json`
 
@@ -1278,6 +1490,22 @@ by the system from the standing state that governed that logical day
 the history for the *target* day, deterministically, never from the
 state at write time.
 
+**Excused links.** `links` values are `done`, `floor`, `skipped` or
+`excused` (§"Excused links"). The optional `excuses` map — link key →
+the verbatim reason, one entry per excused link — sits right after
+`links` and is **omitted when no link is excused**, so a record without
+excuses is byte-identical to one written before the field existed (no
+version bump; [`data-model.md`](data-model.md)). A synthetic excerpt:
+
+```json
+"links": {"read": "done", "stretch": "excused", "lights-out": "skipped"},
+"excuses": {"stretch": "guest room"},
+"floor_day": false,
+```
+
+`floor_day` is computed as before — any present link ran at `f` — so an
+excused link is neutral for it.
+
 **`corrections[]` (binding schema).** A day record is never rewritten;
 it is corrected by appended entries, folded at read time:
 
@@ -1285,8 +1513,8 @@ it is corrected by appended entries, folded at read time:
 {"at": "<ISO local>", "fields": { ...subset... }, "reason": "<short text>", "source": "user"}
 ```
 
-* **Foldable fields:** `links`, `floor_day`, `completed`, `missed`,
-  `partial`, `capacity`, `limiter_tag`, `raw_entry_id`. **Never
+* **Foldable fields:** `links`, `excuses`, `floor_day`, `completed`,
+  `missed`, `partial`, `capacity`, `limiter_tag`, `raw_entry_id`. **Never
   foldable:** `mode`, `mode_declared_at`, `logical_date`, `day_id`,
   `recorded_at`, `storm`, `profile` — the mode is fixed at the bell
   and there is no retroactive amendment (engine §2), and storm/profile
@@ -1297,8 +1525,15 @@ it is corrected by appended entries, folded at read time:
   this: it is a guarded fill that writes `mode`/`mode_declared_at` only
   when both are empty, so a *declared* mode is still unreachable from
   every path, and `mode` stays off the foldable list.
+* **excuses folds with links.** A correction that names `links`
+  replaces both maps, so an absent `excuses` there means no link is
+  excused. `excuses` is legal only alongside `links`; the excused set in
+  `links` must equal the keys of `excuses`, and every reason must be
+  non-empty — otherwise the correction is refused before it is written
+  ([`error-states.md`](error-states.md) Ex-12).
 * **Fold rule:** apply corrections in array order; last write per
-  field wins; the original record body stays byte-identical.
+  field wins (with `excuses` riding on `links`, above); the original
+  record body stays byte-identical.
 * All derived state — streak, adherence, error-budget burn,
   `escalation_state` — is computed over **folded** records, so a
   valid backfill automatically restores a streak and refunds budget.
@@ -1316,7 +1551,12 @@ the trailing 30 days vs budget — storm misses spend nothing) ·
 consecutive-miss count (resets at storm exit) ·
 `escalation_state` (`none | l1_fired | l2_fired`) ·
 `storm_state` (`none`, or `standing` with its `through` date) ·
-active profile · days to next gate.
+active profile · days to next gate · `excused_30d`, present **only**
+when at least one link was excused in the trailing 30 days —
+`{"count": N, "reasons": [{"date": "<YYYY-MM-DD>", "link": "<key>", "reason": "<verbatim>"}]}`,
+sorted by date, then chain order (keys no longer in the chain last) —
+so a chain with no excuses writes a byte-identical file (§"Excused
+links").
 Adherence never travels alone: every surface that shows it —
 status.json and `/status` included — co-presents the floor-day ratio
 and raw days-accounted (the **honest-number pairing**, engine §3).
@@ -1470,6 +1710,7 @@ unbacked morning failure is total silence rather than a plainer message.
 | `/closeout backfill` beyond `backfill_window_days` | Reject | "That's outside the backfill window (7 days). The record stands — the budget absorbs it; the Retro can annotate context." | None | Retro annotation |
 | `/closeout backfill` targeting a day with `completed: true` | Idempotent no-op | "Already closed out — streak N." | None | — |
 | Correction attempts an immutable field | Reject | "Mode and day identity are fixed at the bell — no retroactive amendment (engine §2)." | None | — |
+| An excused-link rule broken: `e` on a non-excusable or the survival link, a missing, empty, duplicate or stray reason, an unknown link, both stdin readers, an excuse with `skip`, an amend aimed at anything but a skipped excusable link, a `chain.json` `excusable` / `excuse_budget` rule broken at load, or a correction whose `links` and `excuses` disagree | Refuse before any write — the strict tier | The fixed copy of [`error-states.md`](error-states.md) Ex-1–Ex-12, each naming its remedy; "Nothing was saved." (Ex-11 names the file; Ex-12 says the correction was not written) | None | Follow the named remedy (add the reason, record `x` or `f`, mark the link excusable at a Retro) |
 | `/storm` citing an unknown label | Reject | "No clause or window by that name — clauses live in the Charter and are registered in storm.json. `/storm unwritten` if life exceeded the list." | None | Quarterly writes the missing clause |
 | `/storm` unconfirmed for 72 hours | Lapse | L1-style note: "storm declaration lapsed — no confirmation within 72h. Declare again, or talk to <witness>." | `storm.json` history: declaration stands unconfirmed; no storm state | Re-declare |
 | `/storm` renewal beyond the one allowed | Reject | "A storm renews once (engine §4). Past that, this is a season, not a storm — it goes to the quarterly." | None | Quarterly review |

@@ -919,7 +919,8 @@ Birthdays this week
   "ran": [
     "schema",
     "people-redirects",
-    "anchors"
+    "anchors",
+    "chain"
   ],
   "skipped": [
     "repo checks (no checkout found)"

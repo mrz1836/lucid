@@ -26,11 +26,25 @@ const ChainVersion = 1
 
 // Link is one committed act in the chain (engine-module.md §chain.json).
 // key is the stable identifier used in a day record's links map; name and
-// floor are human-readable.
+// floor are human-readable. Excusable marks a link that may be recorded as
+// excused on a given night, with a stated reason (engine-module.md
+// §"Excused links"); it is omitted when false, so a chain that never opts
+// in marshals exactly as before.
 type Link struct {
-	Key   string `json:"key"`
-	Name  string `json:"name"`
-	Floor string `json:"floor"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Floor     string `json:"floor"`
+	Excusable bool   `json:"excusable,omitempty"`
+}
+
+// ExcuseBudget is chain.json's optional excuse_budget (engine-module.md
+// §"Excused links"): a link whose excused days within the trailing
+// WindowDays exceed PerLink is flagged as a Retro watch-out. It only
+// flags — a close-out is never refused for being over budget. Both fields
+// are required positive whole numbers when the budget is present.
+type ExcuseBudget struct {
+	PerLink    int `json:"per_link"`
+	WindowDays int `json:"window_days"`
 }
 
 // SLO carries the service-level objective for the chain: the isolated
@@ -75,7 +89,8 @@ type ProfileClocks struct {
 
 // ChainConfig is chain.json — the one hand-edited Engine file
 // (engine-module.md §chain.json). Field order matches the documented
-// schema so a marshaled default reads like the spec.
+// schema so a marshaled default reads like the spec. ExcuseBudget is
+// optional and omitted when nil, so the default chain marshals unchanged.
 type ChainConfig struct {
 	Version             int                      `json:"version"`
 	ChainID             string                   `json:"chain_id"`
@@ -85,6 +100,7 @@ type ChainConfig struct {
 	BackfillWindowDays  int                      `json:"backfill_window_days"`
 	Links               []Link                   `json:"links"`
 	SurvivalLink        string                   `json:"survival_link"`
+	ExcuseBudget        *ExcuseBudget            `json:"excuse_budget,omitempty"`
 	ChainStart          *string                  `json:"chain_start"`
 	FootprintCapMinutes int                      `json:"footprint_cap_minutes"`
 	SLO                 SLO                      `json:"slo"`
@@ -182,4 +198,20 @@ func (c ChainConfig) LinkKeys() []string {
 		keys[i] = l.Key
 	}
 	return keys
+}
+
+// LinkExcusable reports whether key names a link that may be recorded as
+// excused: the chain marks it "excusable": true and it is not the survival
+// link (engine-module.md §"Excused links" — the survival link can never be
+// excused, whatever the file says). An unknown key is not excusable.
+func (c ChainConfig) LinkExcusable(key string) bool {
+	if key == c.SurvivalLink {
+		return false
+	}
+	for _, l := range c.Links {
+		if l.Key == key {
+			return l.Excusable
+		}
+	}
+	return false
 }

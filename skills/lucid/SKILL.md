@@ -8,7 +8,7 @@ description: >
   user-owned, append-only Ledger under ~/.lucid/. This skill is a translator,
   not a brain: it shells out to the same `lucid` commands any surface uses and
   composes no messages of its own.
-min_lucid_version: "0.46.0"
+min_lucid_version: "0.51.0"
 ---
 
 # Lucid
@@ -48,9 +48,10 @@ its output. Acknowledge *after* the binary persists, never before.
 | `/log <text>` | capture | `lucid log <text> [--day <date>]` |
 | media/file attachment | media capture | `lucid attach <path> [--caption <text>] [--day <date>] [--to <kind>:<key>]...` |
 | `/checkin` | guided Intake → structure → ≤1 proposal | router check-in (thread-driven, provider-backed) |
-| `/closeout …` | Engine close-out | `lucid closeout …` — **verbatim passthrough** |
+| `/closeout …` | Engine close-out | `lucid closeout … [--journal-file <path>] [--excuse <link>:<reason>] [--excuse-file <path>]` — **verbatim passthrough**; `e` marks a link excused, only on a link `chain.json` marks excusable, always with its reason |
 | `/closeout skip` | honest miss | `lucid closeout skip` — **verbatim passthrough** |
-| `/closeout backfill [yesterday\|<date>] [<compact>]` | correct a recent day | `lucid closeout backfill …` — **verbatim passthrough** |
+| `/closeout backfill [yesterday\|<date>] [<compact>]` | correct a recent day | `lucid closeout backfill … [--journal-file <path>] [--excuse <link>:<reason>] [--excuse-file <path>]` — **verbatim passthrough** |
+| `/closeout amend --day <date> …` | correct a sealed day | `lucid closeout amend --day <date> [--journal-file <path>] [--excuse <link>:<reason>] [--excuse-file <path>]` — at least one of the three; `--excuse` turns a **skipped** excusable link into excused (within `backfill_window_days`), never any other link-state change |
 | `/mode <green\|yellow\|red>` | declare today's mode | `lucid mode <…> [--day <date>]` — **verbatim passthrough** |
 | `/storm <label\|unwritten>` / `/storm end` | declare/end a storm | `lucid storm <label\|unwritten\|end> [--day <date>]` |
 | `/profile <name>` | switch clock profile | `lucid profile <name>` |
@@ -276,6 +277,19 @@ concise question and waits. It never fabricates a link state, a capacity, an
 intent, a unit, or any value the user did not give. It never reclassifies, confirms or graduates an
 anchor on its own: `metrics` only surfaces eligibility and over-allowance.
 
+**Excused links.** A link skipped *on purpose, for a reason* ("skipped the
+stretch on purpose, I'm in a guest room") maps to `e` for that link, with the
+person's own reason passed through `--excuse-file` (one `link: reason` per
+line). Only a link the chain marks excusable can take `e` — never the survival
+link; on any other link the binary refuses, and the skill relays the refusal
+and asks whether to record it as `x` or `f`. The skill
+**never invents a reason**: a deliberate skip with no stated why is not excused
+on a guess, and the skill **asks one question for the missing reason**, then
+proceeds. A plain skip with no "on purpose" stays `x`. A sealed skip that should
+have been marked deliberate is fixed with
+`lucid closeout amend --day <date> --excuse-file <path>`, echoed and confirmed
+like the close-out itself.
+
 **The boundaries do not change.** This is a phrasing layer over the same core;
 every guarantee holds exactly as it does on the command line:
 
@@ -292,7 +306,7 @@ every guarantee holds exactly as it does on the command line:
   interpreted by the shell and can silently split or truncate the write.
   **Preferred:** pass the text off the command line via the field's `--…-file
   <path>` flag (write it to a temp file first, or `-` for stdin) —
-  `--journal-file` (closeout), `--body-file` (log/obs/memory/thread/gratitude/
+  `--journal-file` and `--excuse-file` (closeout), `--body-file` (log/obs/memory/thread/gratitude/
   focus/rep), `--catch-file`/`--flip-file` (reframe), `--tone-file`/`--why-file`/
   `--followup-file`/`--caption-file` (memory), `--intent-file`/`--domain-file`/
   `--note-file` (thread/era/self, anchor add/kind/slip/use/miss, and contact),

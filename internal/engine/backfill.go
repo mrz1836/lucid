@@ -41,3 +41,13 @@ func completedDateSet(records []DayRecord) map[string]bool {
 	}
 	return out
 }
+
+// AmendInWindow reports whether target may take a `closeout amend --excuse`
+// (engine-module.md §"Excused links", the narrow amend): 0 to window days
+// back from today, inclusive. Unlike BackfillInWindow, today itself is in
+// the window — tonight's sealed day can be amended — and a future target
+// (span < 0) is out. today is the governing profile's base logical date.
+func AmendInWindow(target, today time.Time, window int) bool {
+	span := DaysBetween(target, today)
+	return span >= 0 && span <= window
+}

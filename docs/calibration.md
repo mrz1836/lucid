@@ -85,13 +85,14 @@ Configuration is not comprehension: a relief valve that is configured but never 
 
 **Read the exact words.** Open [`mvp/engine-module.md`](mvp/engine-module.md) §"Consent amendment" and read, verbatim, the four texts that can arrive without warning: the L1, the L2, their storm variants, and the heartbeat. Consent granted in advance (architecture P5) means knowing precisely what you consented to — and the morning one of these lands, you will recognize a form letter you already read while strong, not a stranger's judgment. The escalations say so themselves: the L1, the L2, and both storm variants each end "— the form letter, pre-committed at Day 0." (The heartbeat carries no sign-off; it reports status and doesn't sting.)
 
-**Walk the five relief valves, once, out loud or on paper:**
+**Walk the six relief valves, once, out loud or on paper:**
 
 1. **Floors** — the minimum that still counts, for every Link. The worst day costs one sentence.
 2. **Modes** — declare Yellow or Red *before the Bell* on the days that are already smaller than Green. A declared floor day scores 100%.
 3. **The budget** — isolated misses are spend, not failure (default 4 per 30 days). A miss followed by a completed night is the system working.
 4. **Backfill** — the chain ran but went unrecorded? `/closeout backfill` within 7 days; derived state recomputes; nothing is owed.
-5. **The storm** — for the collapse that outlasts a day: declare it, your witness confirms it, the stake stays while contact continues (engine §4). Your clauses are Charter §8; you wrote them above.
+5. **Excused** — the night a Link physically can't happen (a guest room, a night away): if the Retro marked that Link excusable, record it as excused, with the reason, instead of a skip. Never the survival Link; the witness sees the count, never the reason (engine §2). Opt in at a Retro, Link by Link — none is excusable until you choose.
+6. **The storm** — for the collapse that outlasts a day: declare it, your witness confirms it, the stake stays while contact continues (engine §4). Your clauses are Charter §8; you wrote them above.
 
 Then put the **baseline-week Yellow rehearsal** on the calendar (engine §2): one deliberate Yellow declaration in week 1, on a day of your choosing — a drill, so the first real hard day finds the lever already warm.
 

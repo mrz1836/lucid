@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrz1836/lucid/internal/engine"
 	"github.com/mrz1836/lucid/internal/router"
 )
 
@@ -39,6 +40,21 @@ func emitErr(cmd *cobra.Command, err error) error {
 	var ue *usageError
 	if err != nil && !errors.As(err, &ue) {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+	}
+	return err
+}
+
+// emitChainRule prints a chain.json excused-link rule refusal
+// (error-states.md Ex-11) on stderr and returns err unchanged. Loading the
+// chain refuses a survival link marked excusable, a non-boolean excusable,
+// and a bad excuse_budget with fixed copy; without this the verbs that load
+// the chain (closeout, status, metrics, day) would exit non-zero with no
+// explanation, because the root sets SilenceErrors. Any other error passes
+// through unprinted, keeping whatever handling it already has.
+func emitChainRule(cmd *cobra.Command, err error) error {
+	var rule *engine.ChainRuleError
+	if errors.As(err, &rule) {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), rule.Msg)
 	}
 	return err
 }

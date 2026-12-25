@@ -49,7 +49,9 @@ just automates the two prompts.
    The compact form is `<status-chars> <capacity>[/<limiter>] <journal line>`:
    - `dfx` — one character per link in your chain, in order: **d**one, at
      **f**loor, or **x** skipped. (`dfx` describes a three-link chain: link 1
-     done, link 2 at its floor, link 3 skipped.)
+     done, link 2 at its floor, link 3 skipped.) A fourth character, `e`
+     (excused), exists only for links your chain marks excusable at a Retro,
+     and always comes with a reason (`--excuse <link>:<reason>`).
    - `3/wrist` — a capacity digit **1–5** (1 depleted → 5 resourced) with an
      optional one-word limiter tag.
    - the rest is your one journal line.

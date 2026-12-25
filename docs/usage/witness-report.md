@@ -173,6 +173,23 @@ only if you named a notes file and its notes are fresh for the week, and then
 verbatim, exactly as approved — and, as grounding, they reach the model provider
 too.
 
+### Excused links: counts only
+
+When your chain marks a link excusable and you excuse it on a night (`e`, with
+a reason), the report shows how often each link was excused over the metrics
+window — **excused counts** only, one line, and none when nothing was excused:
+
+```text
+Excused (last 30 days, counts only): stretch 2.
+```
+
+So an excuse can never quietly erode the chain: your witness sees that it
+happened and how often. The reason you gave stays with you. **Reasons never
+reach the witness or the model** that writes the report: the builder strips them
+from both of its inputs before anything else reads them, the same rule that keeps
+a capacity's limiter tag out of the witness view. They remain on your own local
+surfaces — `metrics`, `status`, `day` and the private weekly reflection.
+
 ## How a report is composed
 
 Lucid owns the report **layout**; the model fills only the prose. That split is

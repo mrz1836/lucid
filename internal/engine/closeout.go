@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -15,9 +16,13 @@ type CloseoutInput struct {
 	LogicalDay time.Time
 	// RecordedAt is the wall-clock write instant.
 	RecordedAt time.Time
-	// Links maps each chain link key to done/floor/skipped. Empty for a
-	// skip or a fully-interrupted partial.
+	// Links maps each chain link key to done/floor/skipped/excused. Empty
+	// for a skip or a fully-interrupted partial.
 	Links map[string]string
+	// Excuses maps each excused link to its reason, as ResolveExcuses
+	// returned it (engine-module.md §"Excused links"). Nil or empty when no
+	// link is excused; ignored for a skip.
+	Excuses map[string]string
 	// Capacity is the 1–5 capacity digit (0 = not gathered).
 	Capacity int
 	// LimiterTag is the optional one-word limiter.
@@ -58,7 +63,11 @@ func (in CloseoutInput) SurvivalRan(survivalLink string) bool {
 //   - skip ⇒ missed, not completed, empty links (an honest zero).
 //   - partial ⇒ completed only if the survival link ran; partial flag set.
 //   - otherwise ⇒ completed when the survival link ran.
-//   - floor_day ⇒ at least one present link ran at its floor.
+//   - floor_day ⇒ at least one present link ran at its floor; an excused
+//     link is neutral for it, so a d + e day is a full day.
+//
+// Excuses is copied only when non-empty, so a record with no excused link
+// is byte-identical to one written before the field existed.
 func BuildDayRecord(chain ChainConfig, in CloseoutInput) DayRecord {
 	mode := in.Mode
 	if mode == "" {
@@ -87,6 +96,9 @@ func BuildDayRecord(chain ChainConfig, in CloseoutInput) DayRecord {
 
 	for k, v := range in.Links {
 		rec.Links[k] = v
+	}
+	if len(in.Excuses) > 0 {
+		rec.Excuses = maps.Clone(in.Excuses)
 	}
 	rec.FloorDay = anyFloor(in.Links)
 	survival := in.SurvivalRan(chain.SurvivalLink)
@@ -123,10 +135,18 @@ func orDefaultProfile(p string) string {
 // prompt per link, then capacity, then the journal line — proving the
 // two-minute budget by construction (engine-module.md: close-out shows ≤
 // (links + 3) prompts). The limiter tag rides on the capacity prompt, so
-// the plan is exactly links + 2, comfortably within the ceiling.
+// the plan is exactly links + 2, comfortably within the ceiling. A link the
+// chain marks excusable also offers excused and takes its reason inline in
+// the same answer (engine-module.md §"Excused links"); the at-most-one
+// follow-up for a missing reason (GuidedExcuseFollowUp) still fits the
+// links + 3 ceiling. Every other prompt is unchanged.
 func GuidedPrompts(chain ChainConfig) []string {
 	prompts := make([]string, 0, len(chain.Links)+2)
 	for _, l := range chain.Links {
+		if chain.LinkExcusable(l.Key) {
+			prompts = append(prompts, fmt.Sprintf("%s — done / floor / skipped / excused (say why)?", l.Name))
+			continue
+		}
 		prompts = append(prompts, fmt.Sprintf("%s — done / floor / skipped?", l.Name))
 	}
 	prompts = append(
@@ -141,8 +161,27 @@ func GuidedPrompts(chain ChainConfig) []string {
 // links + 3 (engine-module.md §Phase 8 acceptance).
 func PromptBudget(chain ChainConfig) int { return len(chain.Links) + 3 }
 
+// GuidedExcuseFollowUp is the guided close-out's single follow-up question
+// for excused links answered without a reason (engine-module.md step 3):
+// names are the links' display names, in chain order. One name reads
+// "Reason for excusing Stretch?"; several share one question, so the flow
+// never asks more than once. It returns "" when no reason is missing.
+func GuidedExcuseFollowUp(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Reason for excusing %s?", names[0])
+	default:
+		list := strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+		return fmt.Sprintf("Reasons for excusing %s?", list)
+	}
+}
+
 // compactStatus maps a compact-form character to a link status (d done,
-// f floor, x skipped), reporting whether the character is recognized.
+// f floor, x skipped, e excused), reporting whether the character is
+// recognized. The parser accepts e on any link; whether that link may be
+// excused, and with which reason, is ResolveExcuses' decision.
 func compactStatus(r rune) (string, bool) {
 	switch r {
 	case 'd':
@@ -151,6 +190,8 @@ func compactStatus(r rune) (string, bool) {
 		return StatusFloor, true
 	case 'x':
 		return StatusSkipped, true
+	case 'e':
+		return StatusExcused, true
 	default:
 		return "", false
 	}
@@ -161,12 +202,14 @@ func compactStatus(r rune) (string, bool) {
 //
 //	dfx 3/wrist Long day but the chain ran.
 //
-// one character per link in chain order (d done, f floor, x skipped), a
-// capacity digit with optional /tag, then the journal line. It is a
-// deterministic parser; the same string always yields the same input,
-// identical to what the guided flow would build. It fills Links, Capacity,
-// LimiterTag, and returns the journal line; timing/profile fields are set
-// by the caller.
+// one character per link in chain order (d done, f floor, x skipped,
+// e excused), a capacity digit with optional /tag, then the journal line.
+// It is a deterministic parser; the same string always yields the same
+// input, identical to what the guided flow would build. It fills Links,
+// Capacity, LimiterTag, and returns the journal line; timing/profile
+// fields are set by the caller. An e is only parsed here — the caller runs
+// ResolveExcuses before anything is written, which refuses e on a link
+// that cannot be excused or that has no reason.
 func ParseCompact(chain ChainConfig, s string) (links map[string]string, capacity int, limiterTag, journal string, err error) {
 	fields := strings.SplitN(strings.TrimSpace(s), " ", 3)
 	if len(fields) < 2 {
@@ -182,7 +225,7 @@ func ParseCompact(chain ChainConfig, s string) (links map[string]string, capacit
 	for i, r := range chars {
 		st, ok := compactStatus(r)
 		if !ok {
-			return nil, 0, "", "", fmt.Errorf("engine: unknown link char %q (want d/f/x)", string(r))
+			return nil, 0, "", "", fmt.Errorf("engine: unknown link char %q (want d/f/x/e)", string(r))
 		}
 		links[keys[i]] = st
 	}

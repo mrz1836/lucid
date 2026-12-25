@@ -19,7 +19,7 @@ func newDayCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := bootedRouter(cmd)
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			arg := ""
 			if len(args) > 0 {
@@ -27,7 +27,7 @@ func newDayCmd() *cobra.Command {
 			}
 			res, err := r.DayView(arg, time.Now())
 			if err != nil {
-				return err
+				return emitChainRule(cmd, err)
 			}
 			return emit(cmd, res.View, res.Lines)
 		},

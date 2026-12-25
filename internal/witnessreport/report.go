@@ -2,6 +2,9 @@ package witnessreport
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mrz1836/lucid/internal/engine"
@@ -46,6 +49,15 @@ type Report struct {
 	WeekMisses    int                      `json:"week_misses"`
 	ErrorBudget   engine.ErrorBudget       `json:"error_budget"`
 	Anchors       []engine.AnchorDaysSince `json:"anchors"`
+
+	// LinksExcused is how often each link was excused over the metrics window
+	// — one entry per link with at least one excused day, in the per-link
+	// block's order. It carries counts only: the reasons never reach the
+	// report (BuildReport strips them from both readers before anything reads
+	// them), so a witness sees that a link was excused and how often, never
+	// why. It is omitted from --json when nothing was excused, so a report
+	// without excuses serializes exactly as it did before excused links.
+	LinksExcused []LinkExcused `json:"links_excused,omitempty"`
 
 	// AnchorDetail is the opt-in full anchor detail: the week's anchor events,
 	// notes verbatim. It is filled only when witness_report.anchor_detail is
@@ -105,6 +117,14 @@ type Report struct {
 	FallbackDetail string `json:"-"`
 }
 
+// LinkExcused is one link's excused-day count over the metrics window — the
+// witness-safe projection of a per-link block row. It holds the link key and
+// the count and nothing else; no field can carry an excuse reason.
+type LinkExcused struct {
+	Link    string `json:"link"`
+	Excused int    `json:"excused"`
+}
+
 // NumbersReader is the honest-numbers seam: the derived metrics projection and
 // nothing else. It is exactly router.Router.Metrics, so the CLI and the
 // scheduler node inject the real router while tests inject a fake. No other
@@ -139,6 +159,13 @@ func BuildReport(now time.Time, numbers NumbersReader, records RecordsReader) (R
 		return Report{}, fmt.Errorf("witnessreport: read engine days: %w", err)
 	}
 
+	// The excuse firewall: strip every excuse reason from both inputs first,
+	// on copies, so nothing below — the numbers, the watch-outs, the asks, the
+	// digest the model reads, the render — can reach one. The readers' own
+	// values are never mutated.
+	mr = withoutExcuseReasons(mr)
+	days = daysWithoutExcuses(days)
+
 	// "This week" ends at the current logical day, not the latest record, so a
 	// stretch of silence reads as a thin week rather than borrowing an older
 	// full one. Anchor the fold at civil midnight in loc, where the day records'
@@ -156,11 +183,92 @@ func BuildReport(now time.Time, numbers NumbersReader, records RecordsReader) (R
 		WeekMisses:    week.Decided - week.Completed,
 		ErrorBudget:   m.ErrorBudget,
 		Anchors:       m.Anchors,
+		LinksExcused:  linksExcused(m.Links),
 	}
 	r.LowSignal = week.DaysAccounted < quietWeekThreshold
 	r.WatchOuts = buildWatchOuts(r, mr.Thresholds.WithDefaults().MissAlarm)
 	r.Asks = DraftAsks(r)
 	return r, nil
+}
+
+// correctionExcusesField is the day-record correction field that carries
+// excuse reasons (engine-module.md §corrections[]: excuses folds with links).
+const correctionExcusesField = "excuses"
+
+// withoutExcuseReasons returns a copy of the metrics result with every excuse
+// reason removed: each per-link row's dated reasons are cleared on a copied
+// slice, and the rendered human lines — which print the reasons — are dropped,
+// since the report never reads them. The counts stay. The reader's own result
+// is never mutated.
+func withoutExcuseReasons(mr router.MetricsResult) router.MetricsResult {
+	mr.Lines = nil
+	links := slices.Clone(mr.Metrics.Links)
+	for i := range links {
+		links[i].Excuses = nil
+	}
+	mr.Metrics.Links = links
+	return mr
+}
+
+// daysWithoutExcuses returns copies of the day records with every excuse
+// reason removed: each record's excuses map, and the excuses field of any
+// correction that set one. The link states stay, so the 7-day window folds
+// exactly as before. The reader's own records are never mutated.
+func daysWithoutExcuses(days []engine.DayRecord) []engine.DayRecord {
+	out := make([]engine.DayRecord, len(days))
+	for i, d := range days {
+		d.Excuses = nil
+		d.Corrections = correctionsWithoutExcuses(d.Corrections)
+		out[i] = d
+	}
+	return out
+}
+
+// correctionsWithoutExcuses copies corrections, dropping the excuses field
+// from each one that carries it on a cloned field map.
+func correctionsWithoutExcuses(cs []engine.Correction) []engine.Correction {
+	if cs == nil {
+		return nil
+	}
+	out := make([]engine.Correction, len(cs))
+	for i, c := range cs {
+		if _, ok := c.Fields[correctionExcusesField]; ok {
+			c.Fields = maps.Clone(c.Fields)
+			delete(c.Fields, correctionExcusesField)
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// linksExcused projects the per-link block onto its witness-safe excused
+// counts: one entry per link excused at least once in the window, in block
+// order (chain links first, then any key no longer in the chain). It reads
+// only the counts, so it yields nil — and the report omits the field — when
+// nothing was excused.
+func linksExcused(links []engine.LinkWindow) []LinkExcused {
+	var out []LinkExcused
+	for _, l := range links {
+		if l.Excused > 0 {
+			out = append(out, LinkExcused{Link: l.Key, Excused: l.Excused})
+		}
+	}
+	return out
+}
+
+// excusedLine renders the report's one excused-links line — counts only,
+// e.g. "Excused (last 30 days, counts only): stretch 2." — or "" when nothing
+// was excused, so a report without excuses renders exactly as before. The
+// model digest, the embed and the markdown share it, so the three never drift.
+func excusedLine(r Report) string {
+	if len(r.LinksExcused) == 0 {
+		return ""
+	}
+	parts := make([]string, len(r.LinksExcused))
+	for i, l := range r.LinksExcused {
+		parts[i] = fmt.Sprintf("%s %d", l.Link, l.Excused)
+	}
+	return fmt.Sprintf("Excused (last %d days, counts only): %s.", engine.LinkWindowDays, strings.Join(parts, ", "))
 }
 
 // weekRef is the report's reference day and location: civil midnight of now in

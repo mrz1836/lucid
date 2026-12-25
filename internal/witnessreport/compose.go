@@ -389,8 +389,8 @@ func composeBody(tmpl string, r Report) string {
 }
 
 // reportDigest renders the witness-safe Report as the compact grounding block
-// the model reads — the honest numbers, this week, the watch-outs, and the
-// drafted asks. It carries only fields already on the deterministic Report, so
+// the model reads — the honest numbers, this week, the counts-only excused
+// links (when any), the watch-outs, and the drafted asks. It carries only fields already on the deterministic Report, so
 // nothing private can ride along; it is never the rendered embed (the model must
 // not restate it). The week notes are never part of the digest — composeBody
 // adds them as their own labeled block — but included notes switch the
@@ -409,6 +409,10 @@ func reportDigest(r Report) string {
 	fmt.Fprintf(&b, "\nThis week: %d/%d completed · %d logged of 7 · %d missed",
 		r.Week.Completed, r.Week.Decided, r.Week.DaysAccounted, r.WeekMisses)
 	fmt.Fprintf(&b, "\nError budget: %d/%d isolated misses left", r.ErrorBudget.Remaining, r.ErrorBudget.Budget)
+	if l := excusedLine(r); l != "" {
+		b.WriteString("\n")
+		b.WriteString(l)
+	}
 
 	if len(r.WatchOuts) > 0 {
 		b.WriteString("\n\nWatch-outs (already rendered — frame, do not restate):")

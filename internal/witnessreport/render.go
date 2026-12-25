@@ -71,7 +71,7 @@ func RenderEmbed(r Report) notify.Embed {
 
 	e.Fields = append(
 		e.Fields,
-		notify.EmbedField{Name: fieldStreak, Value: streakLine(r), Inline: true},
+		notify.EmbedField{Name: fieldStreak, Value: streakValue(r), Inline: true},
 		notify.EmbedField{Name: fieldThisWeek, Value: thisWeekLine(r), Inline: true},
 		notify.EmbedField{Name: fieldFaults, Value: faultsValue(r)},
 	)
@@ -139,7 +139,7 @@ func RenderMarkdown(r Report) string {
 		b.WriteString("**\n")
 		b.WriteString(value)
 	}
-	section(fieldStreak, streakLine(r))
+	section(fieldStreak, streakValue(r))
 	section(fieldThisWeek, thisWeekLine(r))
 	section(fieldFaults, faultsValue(r))
 	if p := strings.TrimSpace(r.Progress); p != "" {
@@ -194,6 +194,17 @@ func streakLine(r Report) string {
 	}
 	return fmt.Sprintf("%d-day streak · %d%% adherence (%d/%d decided) · longest %d",
 		r.Streak, pct(a.Adherence), a.Completed, a.Decided, r.LongestStreak)
+}
+
+// streakValue is the streak field's whole value: the streak line, then the
+// counts-only excused-links line on its own line when any link was excused in
+// the window — the same 30-day window as the adherence beside it. With no
+// excuse the value is exactly the streak line, so the field renders as before.
+func streakValue(r Report) string {
+	if l := excusedLine(r); l != "" {
+		return streakLine(r) + "\n" + l
+	}
+	return streakLine(r)
 }
 
 // thisWeekLine renders the 7-day window value: completed / decided and the

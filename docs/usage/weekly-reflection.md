@@ -216,6 +216,14 @@ never recomputed:
   body-signal totals, and the count of accepted insights in the recall window,
   from the same `metrics` / `status` projections `lucid metrics --json` and
   `lucid status --json` expose.
+- **Per-link block** — the per-link block from the same `metrics` projection:
+  for each link over its 30-day window, done / floor / skipped / excused counts
+  and per-link adherence. Excused days are labelled apart from misses — a
+  deliberate, reasoned "not tonight" on a link the chain marks excusable, never
+  read as drift — and each excuse is listed with its date and reason. A link
+  over its optional excuse budget (`chain.json` `excuse_budget`) is listed as a
+  Retro watch-out. These reasons stay in this private reflection; the witness
+  report sees counts only.
 - **Per-day volume** — the raw-entry and observation counts per logical day in
   the window, from the sanctioned `/day` join (the same read `lucid stats` uses),
   so a day's counts match `lucid day`.
