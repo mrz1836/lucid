@@ -789,6 +789,49 @@ func TestExcuseErrorCopy(t *testing.T) {
 	assert.True(t, strings.HasSuffix(unknown.Error(), "Nothing was saved."))
 }
 
+// TestAmendExcuseErrorCopy pins the Ex-10 copy for every cause of a
+// `closeout amend --excuse` that cannot apply.
+func TestAmendExcuseErrorCopy(t *testing.T) {
+	cases := []struct {
+		err  *AmendExcuseError
+		want string
+	}{
+		{
+			&AmendExcuseError{Cause: AmendDoneOrFloor, Link: "stretch", State: StatusFloor, Date: "2026-12-18"},
+			`"stretch" was floor on 2026-12-18, and done and floor stay as recorded — only a skipped link ` +
+				`can become excused. Nothing was saved.`,
+		},
+		{
+			&AmendExcuseError{Cause: AmendAlreadyExcused, Link: "stretch", Date: "2026-12-18"},
+			`"stretch" is already excused on 2026-12-18. Nothing was saved.`,
+		},
+		{
+			&AmendExcuseError{Cause: AmendNoState, Link: "stretch", Date: "2026-12-18"},
+			`2026-12-18 has no recorded state for "stretch". Nothing was saved.`,
+		},
+		{
+			&AmendExcuseError{Cause: AmendSkipRecord, Date: "2026-12-18"},
+			`2026-12-18 is a recorded miss with no link states to excuse. Nothing was saved.`,
+		},
+		{
+			&AmendExcuseError{Cause: AmendOutsideWindow, Date: "2026-12-10", Window: 7},
+			`2026-12-10 is outside the amend window (7 days) — the record stands; the Retro can ` +
+				`annotate context. Nothing was saved.`,
+		},
+		{
+			&AmendExcuseError{Cause: AmendNoSource},
+			`lucid closeout amend: give --journal-file, --excuse or --excuse-file, with --day. Nothing was saved.`,
+		},
+		{&AmendExcuseError{Cause: "nope"}, "the amend could not be applied. Nothing was saved."},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.err.Cause), func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.err.Error())
+			assert.Equal(t, "Ex-10", tc.err.ID())
+		})
+	}
+}
+
 // TestGuidedPromptsExcusable: an excusable link offers excused with its
 // reason inline, every other prompt is unchanged, and the plan plus the one
 // follow-up stays within the links + 3 two-minute budget for any number of

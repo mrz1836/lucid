@@ -447,7 +447,7 @@ func TestCloseoutAmend(t *testing.T) {
 		_, _, err := runRoot(t, BuildInfo{Version: "dev"},
 			"closeout", "amend", "--day", "2026-07-03")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "both required")
+		assert.Contains(t, err.Error(), "give --journal-file, --excuse or --excuse-file")
 	})
 
 	t.Run("refuses to amend a skip record", func(t *testing.T) {

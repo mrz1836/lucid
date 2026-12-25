@@ -297,23 +297,36 @@ func runCloseout(cmd *cobra.Command, r *router.Router, req router.CloseoutReques
 	return emitReceipt(cmd, id, res.LogicalDate, res.Ack)
 }
 
-// runCloseoutAmend backs `lucid closeout amend --day <grammar> --journal-file
-// <path>`: it supersedes a sealed day's displayed journal while every
-// Engine-critical field (link states, capacity, streak) stays immutable. Both
-// flags are required and there is nothing else to give — the corrected journal
-// arrives off the command line through the shared reader (so no shell
-// metacharacter can truncate it, the exact failure this surface closes), and the
-// day is named explicitly rather than inferred. journalOverride/hasJournalFile
-// are the --journal-file value already resolved once up in dispatchCloseout: a
-// "-" path drains stdin and cannot be read twice. Errors are emitted to stderr
-// because the root sets SilenceErrors, so the router's reason (missing day, skip
-// record, future date) reaches the user and not just the exit code.
+// runCloseoutAmend backs `lucid closeout amend --day <grammar>` with
+// `--journal-file <path>`, `--excuse <link>:<reason>` / `--excuse-file`, or
+// both. A journal amend supersedes a sealed day's displayed journal; an excuse
+// amend turns a skipped excusable link into excused (engine-module.md
+// §"Excused links") — the only link-state change a sealed day accepts. Done,
+// floor and capacity stay immutable: `amend` takes no positional words, so no
+// compact form or capacity can reach it. The corrected journal and the
+// excuses arrive off the command line through the shared reader (so no shell
+// metacharacter can truncate them), and the day is named explicitly rather
+// than inferred. in carries the inputs already resolved once up in
+// dispatchCloseout: a "-" path drains stdin and cannot be read twice.
+//
+// A refused amend (error-states.md Ex-10) and the router's other reasons
+// (missing day, skip record, future date) are emitted to stderr with exit 1,
+// because the root sets SilenceErrors. An excused-link refusal (Ex-1, Ex-2,
+// Ex-4, Ex-6, Ex-7) and a chain.json rule (Ex-11) are left to the command's
+// refusal tail, which renders each once.
 func runCloseoutAmend(cmd *cobra.Command, r *router.Router, args []string, now time.Time, in closeoutInputs) error {
 	dayArg, _ := cmd.Flags().GetString(flagDay)
-	if strings.TrimSpace(dayArg) == "" || !in.hasJournal {
+	hasDay := strings.TrimSpace(dayArg) != ""
+	excused := len(in.specs) > 0
+	switch {
+	case !in.hasJournal && !excused:
+		return emitErr(cmd, &engine.AmendExcuseError{Cause: engine.AmendNoSource})
+	case !hasDay && !excused:
 		return emitErr(cmd, fmt.Errorf(
 			"lucid closeout amend: --%s and --%s are both required", flagDay, flagJournalFile,
 		))
+	case !hasDay:
+		return emitErr(cmd, &engine.AmendExcuseError{Cause: engine.AmendNoSource})
 	}
 	// The corrected journal comes from --journal-file; trailing words after
 	// `amend` are an unexpected second source, so refuse rather than ignore them.
@@ -324,12 +337,30 @@ func runCloseoutAmend(cmd *cobra.Command, r *router.Router, args []string, now t
 		))
 	}
 	res, err := r.AmendCloseout(router.AmendCloseoutRequest{
-		Now: now, DayArg: dayArg, Journal: in.journal, Source: sourceCLI, Harness: sourceCLI,
+		Now: now, DayArg: dayArg, Journal: in.journal, Excuses: in.specs, Source: sourceCLI, Harness: sourceCLI,
 	})
 	if err != nil {
-		return emitErr(cmd, err)
+		return emitAmendErr(cmd, err)
 	}
-	return emitReceipt(cmd, res.NewRawID, res.LogicalDate, res.Ack)
+	// An excuse-only amend writes no journal raw entry, so the day-record id is
+	// the stable receipt, as for a skip.
+	id := res.NewRawID
+	if id == "" {
+		id = res.DayID
+	}
+	return emitReceipt(cmd, id, res.LogicalDate, res.Ack)
+}
+
+// emitAmendErr prints an amend's runtime refusal on stderr, leaving the typed
+// refusals the command's tail renders — an excused-link refusal and a
+// chain.json rule — unprinted here, so none is printed twice.
+func emitAmendErr(cmd *cobra.Command, err error) error {
+	var excuse *engine.ExcuseError
+	var rule *engine.ChainRuleError
+	if errors.As(err, &excuse) || errors.As(err, &rule) {
+		return err
+	}
+	return emitErr(cmd, err)
 }
 
 // runPositionalBackfill parses an optional leading target then executes the

@@ -445,3 +445,64 @@ func ValidateCorrectionExcuses(c Correction) error {
 	}
 	return nil
 }
+
+// AmendExcuseCause names why a `closeout amend --excuse` cannot apply
+// (error-states.md Ex-10). Each cause has its own fixed copy.
+type AmendExcuseCause string
+
+// The Ex-10 causes. A non-excusable link and the survival link are refused
+// with the Ex-1 / Ex-2 copy (an *ExcuseError), not with one of these.
+const (
+	// AmendDoneOrFloor: the link was done or floor that day.
+	AmendDoneOrFloor AmendExcuseCause = "done-or-floor"
+	// AmendAlreadyExcused: the link is already excused that day.
+	AmendAlreadyExcused AmendExcuseCause = "already-excused"
+	// AmendNoState: the day has no recorded state for the link.
+	AmendNoState AmendExcuseCause = "no-state"
+	// AmendSkipRecord: the day is a recorded miss with no link states.
+	AmendSkipRecord AmendExcuseCause = "skip-record"
+	// AmendOutsideWindow: the day is outside the amend window.
+	AmendOutsideWindow AmendExcuseCause = "outside-window"
+	// AmendNoSource: none of --journal-file, --excuse or --excuse-file was
+	// given (or --day is missing alongside an excuse).
+	AmendNoSource AmendExcuseCause = "no-source"
+)
+
+// AmendExcuseError is a `closeout amend` refusal decided before any write
+// (error-states.md Ex-10): a sealed day accepts one link-state change only,
+// skipped → excused, within the amend window. Link is the link key, Date the
+// day's logical date, State the link's recorded state (done or floor) and
+// Window the amend window in days, each only where its cause uses it.
+type AmendExcuseError struct {
+	Cause  AmendExcuseCause
+	Link   string
+	Date   string
+	State  string
+	Window int
+}
+
+// ID returns the error-states.md row, "Ex-10".
+func (e *AmendExcuseError) ID() string { return "Ex-10" }
+
+// Error returns the Ex-10 copy for the cause. Every variant ends with
+// "Nothing was saved." because each is decided before any write.
+func (e *AmendExcuseError) Error() string {
+	switch e.Cause {
+	case AmendDoneOrFloor:
+		return fmt.Sprintf(`"%s" was %s on %s, and done and floor stay as recorded — only a skipped link `+
+			`can become excused. Nothing was saved.`, e.Link, e.State, e.Date)
+	case AmendAlreadyExcused:
+		return fmt.Sprintf(`"%s" is already excused on %s. Nothing was saved.`, e.Link, e.Date)
+	case AmendNoState:
+		return fmt.Sprintf(`%s has no recorded state for "%s". Nothing was saved.`, e.Date, e.Link)
+	case AmendSkipRecord:
+		return fmt.Sprintf(`%s is a recorded miss with no link states to excuse. Nothing was saved.`, e.Date)
+	case AmendOutsideWindow:
+		return fmt.Sprintf(`%s is outside the amend window (%d days) — the record stands; the Retro can `+
+			`annotate context. Nothing was saved.`, e.Date, e.Window)
+	case AmendNoSource:
+		return `lucid closeout amend: give --journal-file, --excuse or --excuse-file, with --day. Nothing was saved.`
+	default:
+		return "the amend could not be applied. Nothing was saved."
+	}
+}

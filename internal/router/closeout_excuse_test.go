@@ -20,9 +20,10 @@ import (
 
 // excuseTestChain is the synthetic excused-link chain the router tests share:
 // read is the survival link, stretch is marked excusable, lights-out is not.
-// budget, when non-nil, becomes the chain's excuse_budget. Every other field
-// is the shipped default, so the clocks and the backfill window are unchanged.
-func excuseTestChain(budget *engine.ExcuseBudget) engine.ChainConfig {
+// It sets no excuse_budget (a test that wants one sets ExcuseBudget on the
+// result). Every other field is the shipped default, so the clocks and the
+// backfill window are unchanged.
+func excuseTestChain() engine.ChainConfig {
 	c := engine.DefaultChain()
 	c.Links = []engine.Link{
 		{Key: "read", Name: "Read", Floor: "one page"},
@@ -30,7 +31,6 @@ func excuseTestChain(budget *engine.ExcuseBudget) engine.ChainConfig {
 		{Key: "lights-out", Name: "Lights out", Floor: "lights off by midnight"},
 	}
 	c.SurvivalLink = "read"
-	c.ExcuseBudget = budget
 	return c
 }
 
@@ -40,7 +40,7 @@ func excuseTestRouter(t *testing.T) (*Router, *storage.Adapter, string) {
 	t.Helper()
 	r, a, home := newBootedRouter(t)
 	require.NoError(t, a.ScaffoldEngine())
-	require.NoError(t, a.WriteChainConfig(excuseTestChain(nil)))
+	require.NoError(t, a.WriteChainConfig(excuseTestChain()))
 	return r, a, home
 }
 
@@ -357,6 +357,223 @@ func TestRouterBackfillExcuses(t *testing.T) {
 			require.ErrorAs(t, err, &ee)
 			assert.Equal(t, tc.code, ee.Code)
 			assert.Equal(t, before, excuseLedgerHashes(t, home), "a refused backfill writes nothing")
+		})
+	}
+}
+
+// TestRouterAmendExcuses covers the router's `closeout amend --excuse` path:
+// a skipped excusable link becomes excused through one appended correction,
+// with or without a corrected journal; each refusal is the documented one,
+// in the documented order; and an amend that would leave a record's links and
+// excuses disagreeing is refused before the journal is written.
+func TestRouterAmendExcuses(t *testing.T) {
+	night := atUTC(2026, 12, 20, 22, 0)
+	seed := func(t *testing.T, r *Router, day int, links map[string]string, excuses map[string]string) {
+		t.Helper()
+		_, err := r.Closeout(CloseoutRequest{
+			Now: atUTC(2026, 12, day, 22, 0), Links: links, Excuses: excuses, Capacity: 3, Journal: "seeded",
+		})
+		require.NoError(t, err)
+	}
+	spec := func(link, reason string) []engine.ExcuseSpec {
+		return []engine.ExcuseSpec{{Link: link, Reason: reason, Source: engine.ExcuseSourceFlag}}
+	}
+
+	t.Run("excuse_only", func(t *testing.T) {
+		r, a, home := excuseTestRouter(t)
+		seed(t, r, 18, excuseLinks(engine.StatusDone, engine.StatusSkipped, engine.StatusDone), nil)
+		raws := countFiles(t, home, "raw")
+		res, err := r.AmendCloseout(AmendCloseoutRequest{Now: night, DayArg: "2026-12-18", Excuses: spec("stretch", "travel")})
+		require.NoError(t, err)
+		assert.Equal(t, "Excused stretch for 2026-12-18.", res.Ack)
+		assert.Equal(t, []string{"stretch"}, res.Excused)
+		assert.Empty(t, res.NewRawID)
+		assert.Equal(t, raws, countFiles(t, home, "raw"))
+
+		base, _, err := a.ReadEngineDay("day_2026_12_18")
+		require.NoError(t, err)
+		require.Len(t, base.Corrections, 1)
+		assert.Equal(t, "skipped link excused via closeout amend", base.Corrections[0].Reason)
+		assert.Len(t, base.Corrections[0].Fields, 2, "links and excuses only")
+		folded := readDay(t, a, "day_2026_12_18")
+		assert.Equal(t, engine.StatusExcused, folded.Links["stretch"])
+		assert.Equal(t, map[string]string{"stretch": "travel"}, folded.Excuses)
+		assert.Equal(t, res.OldRawID, folded.RawEntryID)
+	})
+
+	t.Run("journal_and_excuse", func(t *testing.T) {
+		r, a, _ := excuseTestRouter(t)
+		seed(t, r, 18, excuseLinks(engine.StatusDone, engine.StatusSkipped, engine.StatusDone), nil)
+		res, err := r.AmendCloseout(AmendCloseoutRequest{
+			Now: night, DayArg: "2026-12-18", Journal: "guest room night", Excuses: spec("stretch", "guest room"),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "Amended the journal and excused stretch for 2026-12-18.", res.Ack)
+		require.NotEmpty(t, res.NewRawID)
+		assert.Equal(t, res.NewRawID, readDay(t, a, "day_2026_12_18").RawEntryID)
+		doc, err := a.ReadRaw(res.NewRawID)
+		require.NoError(t, err)
+		assert.Equal(t, "/closeout amend", doc.Fields["command"])
+	})
+
+	refusals := []struct {
+		name  string
+		setup func(t *testing.T, r *Router, a *storage.Adapter)
+		req   AmendCloseoutRequest
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "outside_window",
+			setup: func(t *testing.T, r *Router, _ *storage.Adapter) {
+				t.Helper()
+				seed(t, r, 10, excuseLinks(engine.StatusDone, engine.StatusSkipped, engine.StatusDone), nil)
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-10", Excuses: spec("journal", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ae *engine.AmendExcuseError
+				require.ErrorAs(t, err, &ae, "the window is checked before the excuses")
+				assert.Equal(t, engine.AmendOutsideWindow, ae.Cause)
+				assert.Equal(t, 7, ae.Window)
+			},
+		},
+		{
+			name: "unknown_before_record",
+			req:  AmendCloseoutRequest{DayArg: "2026-12-18", Excuses: spec("journal", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ee *engine.ExcuseError
+				require.ErrorAs(t, err, &ee)
+				assert.Equal(t, engine.ExcuseUnknownLink, ee.Code)
+			},
+		},
+		{
+			name: "same_link_twice",
+			setup: func(t *testing.T, r *Router, _ *storage.Adapter) {
+				t.Helper()
+				seed(t, r, 18, excuseLinks(engine.StatusDone, engine.StatusSkipped, engine.StatusDone), nil)
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-18", Excuses: append(spec("stretch", "travel"), spec("stretch", "guest room")...)},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ee *engine.ExcuseError
+				require.ErrorAs(t, err, &ee)
+				assert.Equal(t, engine.ExcuseDuplicate, ee.Code)
+			},
+		},
+		{
+			name: "no_record",
+			req:  AmendCloseoutRequest{DayArg: "2026-12-18", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ae *engine.AmendExcuseError
+				require.ErrorAs(t, err, &ae)
+				assert.Equal(t, engine.AmendNoState, ae.Cause)
+				assert.Equal(t, "stretch", ae.Link)
+			},
+		},
+		{
+			name: "link_without_state",
+			setup: func(t *testing.T, r *Router, _ *storage.Adapter) {
+				t.Helper()
+				_, err := r.Closeout(CloseoutRequest{
+					Now: atUTC(2026, 12, 18, 22, 0), Partial: true,
+					Links: map[string]string{"read": engine.StatusDone}, Journal: "partial",
+				})
+				require.NoError(t, err)
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-18", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ae *engine.AmendExcuseError
+				require.ErrorAs(t, err, &ae)
+				assert.Equal(t, engine.AmendNoState, ae.Cause)
+			},
+		},
+		{
+			name: "unrecognized_state",
+			setup: func(t *testing.T, _ *Router, a *storage.Adapter) {
+				t.Helper()
+				rec := engine.BuildDayRecord(excuseTestChain(), engine.CloseoutInput{
+					LogicalDay: atUTC(2026, 12, 18, 0, 0), RecordedAt: atUTC(2026, 12, 18, 22, 0), Profile: engine.DefaultProfile,
+					Links: excuseLinks(engine.StatusDone, "pending", engine.StatusDone), Capacity: 3, RawEntryID: "raw_seed",
+				})
+				require.NoError(t, a.WriteEngineDay(rec))
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-18", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ae *engine.AmendExcuseError
+				require.ErrorAs(t, err, &ae)
+				assert.Equal(t, engine.AmendNoState, ae.Cause)
+			},
+		},
+		{
+			name: "whitespace_journal",
+			setup: func(t *testing.T, r *Router, _ *storage.Adapter) {
+				t.Helper()
+				seed(t, r, 18, excuseLinks(engine.StatusDone, engine.StatusSkipped, engine.StatusDone), nil)
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-18", Journal: "   ", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				assert.ErrorContains(t, err, "journal text is required for amend")
+			},
+		},
+		{
+			name: "future_day",
+			req:  AmendCloseoutRequest{DayArg: "2026-12-25", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				assert.ErrorContains(t, err, "cannot amend a future date")
+			},
+		},
+		{
+			name: "unreadable_day",
+			req:  AmendCloseoutRequest{DayArg: "not-a-day", Excuses: spec("stretch", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				assert.ErrorContains(t, err, "could not read the day")
+			},
+		},
+		{
+			name: "inconsistent_record_refused_before_the_journal",
+			setup: func(t *testing.T, _ *Router, a *storage.Adapter) {
+				t.Helper()
+				require.NoError(t, a.WriteChainConfig(func() engine.ChainConfig {
+					c := excuseTestChain()
+					c.Links[2].Excusable = true
+					return c
+				}()))
+				// A hand-edited record: stretch excused with no reason on file.
+				rec := engine.BuildDayRecord(excuseTestChain(), engine.CloseoutInput{
+					LogicalDay: atUTC(2026, 12, 18, 0, 0), RecordedAt: atUTC(2026, 12, 18, 22, 0), Profile: engine.DefaultProfile,
+					Links: excuseLinks(engine.StatusDone, engine.StatusExcused, engine.StatusSkipped), Capacity: 3, RawEntryID: "raw_seed",
+				})
+				require.NoError(t, a.WriteEngineDay(rec))
+			},
+			req: AmendCloseoutRequest{DayArg: "2026-12-18", Journal: "never written", Excuses: spec("lights-out", "travel")},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				var ce *engine.CorrectionExcusesError
+				require.ErrorAs(t, err, &ce)
+				assert.Equal(t, "Ex-12", ce.ID())
+			},
+		},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			r, a, home := excuseTestRouter(t)
+			if tc.setup != nil {
+				tc.setup(t, r, a)
+			}
+			before := excuseLedgerHashes(t, home)
+			req := tc.req
+			req.Now = night
+			_, err := r.AmendCloseout(req)
+			require.Error(t, err)
+			tc.check(t, err)
+			assert.Equal(t, before, excuseLedgerHashes(t, home), "a refused amend writes nothing")
 		})
 	}
 }

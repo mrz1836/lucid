@@ -351,7 +351,7 @@ func excuseCopyDenyList() []string {
 }
 
 // TestExcuseRefusalCopy renders every excused-link refusal for the synthetic
-// chain and checks its shape: each Ex-1 to Ex-9 copy ends with "Nothing was
+// chain and checks its shape: each Ex-1 to Ex-10 copy ends with "Nothing was
 // saved." (Ex-11 names the file, Ex-12 the correction instead), each carries
 // its remedy, Ex-1 names the excusable field and the Retro, and none uses a
 // word from the non-shaming deny-list.
@@ -373,6 +373,12 @@ func TestExcuseRefusalCopy(t *testing.T) {
 		{"Ex-7", &engine.ExcuseError{Code: engine.ExcuseDuplicate, Link: "stretch"}, "give one reason per link", true},
 		{"Ex-8", &engine.ExcuseError{Code: engine.ExcuseBothStdin}, "put one of them in a file", true},
 		{"Ex-9", &engine.ExcuseError{Code: engine.ExcuseWithSkip}, "no link states to excuse", true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendDoneOrFloor, Link: "stretch", State: engine.StatusDone, Date: "2026-12-18"}, "only a skipped link can become excused", true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendAlreadyExcused, Link: "stretch", Date: "2026-12-18"}, "is already excused on 2026-12-18", true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendNoState, Link: "stretch", Date: "2026-12-18"}, `has no recorded state for "stretch"`, true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendSkipRecord, Date: "2026-12-18"}, "no link states to excuse", true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendOutsideWindow, Date: "2026-12-10", Window: 7}, "the Retro can annotate context", true},
+		{"Ex-10", &engine.AmendExcuseError{Cause: engine.AmendNoSource}, "give --journal-file, --excuse or --excuse-file, with --day", true},
 		{"Ex-11", engine.NewSurvivalExcusableError("read"), `remove "excusable": true from it at a Retro`, false},
 		{"Ex-11", engine.NewExcusableTypeError("stretch", `"yes"`), "excusable must be true or false", false},
 		{"Ex-11", engine.NewExcuseBudgetError(engine.ExcuseBudgetFieldPerLink), "must be a positive whole number", false},

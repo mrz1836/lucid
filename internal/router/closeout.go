@@ -373,25 +373,32 @@ func formatDeclared(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-// AmendCloseoutRequest carries the inputs for a journal amendment. DayArg is
-// the `--day` grammar naming an already-sealed day; Journal is the corrected
-// journal text (non-empty required). Source and Harness identify the caller,
-// exactly as on a close-out.
+// AmendCloseoutRequest carries the inputs for an amendment. DayArg is the
+// `--day` grammar naming an already-sealed day. Journal is the corrected
+// journal text: required (non-empty) for a journal-only amend, optional when
+// Excuses is given. Excuses, when non-empty, turns each named skipped
+// excusable link into excused with its reason (engine-module.md §"Excused
+// links"). Source and Harness identify the caller, exactly as on a
+// close-out.
 type AmendCloseoutRequest struct {
 	Now     time.Time
 	DayArg  string // resolved via observations.ResolveDay
-	Journal string // the corrected journal text; non-empty required
+	Journal string // the corrected journal text; required without Excuses
+	Excuses []engine.ExcuseSpec
 	Source  string
 	Harness string
 }
 
 // AmendCloseoutResult reports what the amendment wrote: the day it landed on,
-// the superseded (old) raw entry, and the freshly written (new) one.
+// the superseded (old) raw entry, and the freshly written (new) one — empty
+// for an excuse-only amend, which writes no journal. Excused lists the links
+// the amend excused, in chain order.
 type AmendCloseoutResult struct {
 	DayID       string
 	LogicalDate string
 	OldRawID    string
 	NewRawID    string
+	Excused     []string
 	Ack         string
 }
 
@@ -406,6 +413,9 @@ type AmendCloseoutResult struct {
 // refuses if the journal is empty, the day does not exist, the day is a skip
 // record (no journal was written), or DayArg resolves to a future date.
 func (r *Router) AmendCloseout(req AmendCloseoutRequest) (AmendCloseoutResult, error) {
+	if len(req.Excuses) > 0 {
+		return r.amendExcuses(req)
+	}
 	now := whenOr(req.Now)
 	if strings.TrimSpace(req.Journal) == "" {
 		return AmendCloseoutResult{}, fmt.Errorf("journal text is required for amend")
@@ -416,16 +426,10 @@ func (r *Router) AmendCloseout(req AmendCloseoutRequest) (AmendCloseoutResult, e
 
 	// The day is read through the shared strict grammar; a future day is
 	// refused before anything is written (error-states.md §B-2).
-	res, err := observations.ResolveDay(req.DayArg, now, observations.DayOptions{AllowPartial: true})
-	switch {
-	case errors.Is(err, observations.ErrDayFuture):
-		return AmendCloseoutResult{}, fmt.Errorf("cannot amend a future date")
-	case err != nil:
-		return AmendCloseoutResult{}, fmt.Errorf(
-			"could not read the day %q (want %s)", req.DayArg, observations.AcceptedDayForms,
-		)
+	target, err := resolveAmendDay(req.DayArg, now)
+	if err != nil {
+		return AmendCloseoutResult{}, err
 	}
-	target := engine.DateOf(res.OccurredAt)
 	dayID := engine.DayID(target)
 	logicalDate := engine.DateString(target)
 
@@ -443,13 +447,7 @@ func (r *Router) AmendCloseout(req AmendCloseoutRequest) (AmendCloseoutResult, e
 		return AmendCloseoutResult{}, fmt.Errorf("cannot amend a skip record — no journal was written")
 	}
 
-	// The corrected journal is a fresh immutable raw entry recorded now, its
-	// occurred_at attributed to the amended day (approximate) — the same shape a
-	// backfill uses for a past day's journal.
-	occurred := target.Add(12 * time.Hour)
-	newRawID, err := r.writeJournal(CloseoutRequest{
-		Now: now, Journal: req.Journal, Source: req.Source, Harness: req.Harness,
-	}, commandCloseoutAmend, occurred, storage.PrecisionApproximate, nil)
+	newRawID, err := r.writeAmendJournal(req, now, target)
 	if err != nil {
 		return AmendCloseoutResult{}, err
 	}
@@ -474,4 +472,209 @@ func (r *Router) AmendCloseout(req AmendCloseoutRequest) (AmendCloseoutResult, e
 		NewRawID:    newRawID,
 		Ack:         fmt.Sprintf("Amended the journal for %s.", logicalDate),
 	}, nil
+}
+
+// amendExcuses executes `closeout amend --excuse` (engine-module.md §"Excused
+// links"): it turns each named skipped excusable link on a sealed day into
+// excused, with its reason, by appending one correction that carries the full
+// new links and excuses maps (plus raw_entry_id when a corrected journal is
+// also given), then rebuilds status.json. It is the only link-state change a
+// sealed day accepts, and every refusal is decided before anything is
+// written, in this order: the day (unreadable or future), the amend window
+// (today back to backfill_window_days), each excuse against the chain
+// (malformed Ex-4, unknown Ex-6, twice Ex-7, the survival link Ex-2, not
+// excusable Ex-1), then the record — a missing day or link state, a recorded
+// miss, and a link that was done, floor or already excused (Ex-10).
+// Completion, the streak, floor_day and capacity cannot change: the survival
+// link is never excusable, and excused is neutral for floor_day exactly as
+// skipped is.
+func (r *Router) amendExcuses(req AmendCloseoutRequest) (AmendCloseoutResult, error) {
+	now := whenOr(req.Now)
+	loc := now.Location()
+	if req.Journal != "" && strings.TrimSpace(req.Journal) == "" {
+		return AmendCloseoutResult{}, fmt.Errorf("journal text is required for amend")
+	}
+	if err := r.prepareEngine(); err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	chain, err := r.store.ReadChainConfig()
+	if err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	target, err := resolveAmendDay(req.DayArg, now)
+	if err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	dayID := engine.DayID(target)
+	logicalDate := engine.DateString(target)
+
+	today, err := r.baseLogicalDay(chain, now)
+	if err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	if !engine.AmendInWindow(target, today, chain.BackfillWindowDays) {
+		return AmendCloseoutResult{}, &engine.AmendExcuseError{
+			Cause: engine.AmendOutsideWindow, Date: logicalDate, Window: chain.BackfillWindowDays,
+		}
+	}
+
+	reasons, err := amendExcuseReasons(chain, req.Excuses)
+	if err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	keys := orderedExcusedKeys(chain, reasons)
+
+	existing, found, err := r.store.ReadEngineDayFolded(dayID)
+	if err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	if err = checkAmendable(existing, found, keys, logicalDate); err != nil {
+		return AmendCloseoutResult{}, err
+	}
+
+	corr := engine.Correction{
+		At:     now.Format(time.RFC3339),
+		Fields: amendedLinkFields(existing, reasons),
+		Reason: "skipped link excused via closeout amend",
+		Source: "user",
+	}
+	// The storage op refuses an inconsistent pair too; checking it here, before
+	// the journal is written, keeps a refusal from leaving a raw entry behind.
+	if err = engine.ValidateCorrectionExcuses(corr); err != nil {
+		return AmendCloseoutResult{}, err
+	}
+
+	var newRawID string
+	if req.Journal != "" {
+		newRawID, err = r.writeAmendJournal(req, now, target)
+		if err != nil {
+			return AmendCloseoutResult{}, err
+		}
+		corr.Fields["raw_entry_id"] = newRawID
+	}
+	if err = r.store.AppendEngineCorrection(dayID, corr); err != nil {
+		return AmendCloseoutResult{}, err
+	}
+	if _, err = r.store.RebuildEngineStatus(loc); err != nil {
+		return AmendCloseoutResult{}, err
+	}
+
+	names := strings.Join(keys, ", ")
+	ack := fmt.Sprintf("Excused %s for %s.", names, logicalDate)
+	if newRawID != "" {
+		ack = fmt.Sprintf("Amended the journal and excused %s for %s.", names, logicalDate)
+	}
+	return AmendCloseoutResult{
+		DayID: dayID, LogicalDate: logicalDate, OldRawID: existing.RawEntryID,
+		NewRawID: newRawID, Excused: keys, Ack: ack,
+	}, nil
+}
+
+// writeAmendJournal writes an amend's corrected journal as a fresh immutable
+// raw entry recorded now, its occurred_at attributed to the amended day
+// (approximate) — the same shape a backfill uses for a past day's journal.
+func (r *Router) writeAmendJournal(req AmendCloseoutRequest, now, target time.Time) (string, error) {
+	return r.writeJournal(CloseoutRequest{
+		Now: now, Journal: req.Journal, Source: req.Source, Harness: req.Harness,
+	}, commandCloseoutAmend, target.Add(12*time.Hour), storage.PrecisionApproximate, nil)
+}
+
+// resolveAmendDay reads an amend's `--day` through the shared strict grammar:
+// a future day, or one the grammar cannot read, is refused before anything is
+// written (error-states.md §B-1, §B-2).
+func resolveAmendDay(dayArg string, now time.Time) (time.Time, error) {
+	res, err := observations.ResolveDay(dayArg, now, observations.DayOptions{AllowPartial: true})
+	switch {
+	case errors.Is(err, observations.ErrDayFuture):
+		return time.Time{}, fmt.Errorf("cannot amend a future date")
+	case err != nil:
+		return time.Time{}, fmt.Errorf(
+			"could not read the day %q (want %s)", dayArg, observations.AcceptedDayForms,
+		)
+	}
+	return engine.DateOf(res.OccurredAt), nil
+}
+
+// baseLogicalDay is the logical day now falls in under the profile governing
+// it — the "today" an amend window counts back from, so tonight's sealed day
+// is inside it.
+func (r *Router) baseLogicalDay(chain engine.ChainConfig, now time.Time) (time.Time, error) {
+	state, err := r.store.ReadProfileState()
+	if err != nil {
+		return time.Time{}, err
+	}
+	clocks, err := chain.ClocksFor(engine.GoverningProfile(now, state.History, now.Location()))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return clocks.BaseLogicalDate(now), nil
+}
+
+// amendExcuseReasons checks an amend's excuses against the chain with the
+// close-out's own resolver, as if each named link were marked e: a malformed
+// excuse (Ex-4), an unknown link (Ex-6), a link named twice (Ex-7), the
+// survival link (Ex-2) and a link the chain does not mark excusable (Ex-1)
+// are refused, in that order. It returns the reasons keyed by link.
+func amendExcuseReasons(chain engine.ChainConfig, specs []engine.ExcuseSpec) (map[string]string, error) {
+	marked := make(map[string]string, len(specs))
+	for _, sp := range specs {
+		marked[strings.TrimSpace(sp.Link)] = engine.StatusExcused
+	}
+	return engine.ResolveExcuses(chain, marked, specs)
+}
+
+// orderedExcusedKeys returns the keys of reasons in chain order.
+func orderedExcusedKeys(chain engine.ChainConfig, reasons map[string]string) []string {
+	keys := make([]string, 0, len(reasons))
+	for _, k := range chain.LinkKeys() {
+		if _, ok := reasons[k]; ok {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// checkAmendable decides whether every link an amend names can turn from
+// skipped to excused on the folded record (error-states.md Ex-10): the day
+// must be recorded, carry link states (a recorded miss has none), and hold
+// each link as skipped — done and floor stay as recorded, and an excused
+// link is already excused. Links are checked in chain order and the first
+// refusal wins.
+func checkAmendable(rec engine.DayRecord, found bool, keys []string, date string) error {
+	if !found {
+		return &engine.AmendExcuseError{Cause: engine.AmendNoState, Link: keys[0], Date: date}
+	}
+	if len(rec.Links) == 0 {
+		return &engine.AmendExcuseError{Cause: engine.AmendSkipRecord, Date: date}
+	}
+	for _, k := range keys {
+		switch state, ok := rec.Links[k]; {
+		case !ok:
+			return &engine.AmendExcuseError{Cause: engine.AmendNoState, Link: k, Date: date}
+		case state == engine.StatusDone || state == engine.StatusFloor:
+			return &engine.AmendExcuseError{Cause: engine.AmendDoneOrFloor, Link: k, State: state, Date: date}
+		case state == engine.StatusExcused:
+			return &engine.AmendExcuseError{Cause: engine.AmendAlreadyExcused, Link: k, Date: date}
+		case state != engine.StatusSkipped:
+			return &engine.AmendExcuseError{Cause: engine.AmendNoState, Link: k, Date: date}
+		}
+	}
+	return nil
+}
+
+// amendedLinkFields builds the excuse amend's correction fields: the folded
+// record's full links map with each excused link set to excused, and its
+// excuses map with the new reasons added. Both are carried whole because a
+// correction naming links replaces both maps (excuses folds with links).
+func amendedLinkFields(rec engine.DayRecord, reasons map[string]string) map[string]any {
+	links := maps.Clone(rec.Links)
+	excuses := maps.Clone(rec.Excuses)
+	if excuses == nil {
+		excuses = make(map[string]string, len(reasons))
+	}
+	for k, reason := range reasons {
+		links[k] = engine.StatusExcused
+		excuses[k] = reason
+	}
+	return map[string]any{"links": links, "excuses": excuses}
 }
