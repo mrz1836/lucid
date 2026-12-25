@@ -110,6 +110,20 @@ runs it after a one-word *"yes"*.
   (stretch → **d**one, water → **d**one, read → **x** skipped; capacity `3`;
   limiter `late-night`) and echoes it for your *"yes"* before it runs.
 
+**`closeout` with a deliberate skip** — a link you skipped *on purpose, for a
+reason*, on a link your chain marks excusable at a Retro. Take a chain of
+`read` (the survival link), `stretch` (marked excusable) and `lights-out`:
+
+- **Instead of typing** `lucid closeout dex 4 quiet night away --excuse 'stretch:guest room'`
+- **you can say** — *"Close me out. Read a few pages; lights-out slipped. Stretched?
+  No — skipped it on purpose, I'm in a guest room. Capacity four. Line: quiet
+  night away."*
+- **the harness assembles** `lucid closeout dex 4 quiet night away --excuse-file <file>`,
+  with the file holding `stretch: guest room` (read → **d**one, stretch →
+  **e**xcused, lights-out → **x** skipped), and echoes it for your *"yes"*. The
+  reason travels in a file, so its punctuation never meets the shell, and it is
+  stored in your own words.
+
 **`closeout skip`** — an honest miss (a real zero; no makeup work is ever owed).
 
 - **Instead of typing** `lucid closeout skip`
@@ -358,7 +372,9 @@ The required pieces, for a chain of *N* links:
 
 - **Link states** — one character per link, in chain order: **d**one, **f**loor
   (a reduced but real rep), **x** skipped. Sam's three-link chain wants three
-  characters, e.g. `ddx`.
+  characters, e.g. `ddx`. A fourth state, **e** excused, exists only on a link
+  the chain marks excusable at a Retro — never the survival link — and always
+  with a reason.
 - **Capacity** — a single digit **1–5** (1 depleted → 5 resourced).
 - **Limiter** *(optional)* — a one-word tag for what capped you (`/late-night`,
   `/travel`). Skipped freely; never a blocker.
@@ -377,6 +393,31 @@ The states are clear (`ddx`) but capacity and the line are missing, so the
 harness asks **only** for those: *"Got it — stretched and watered, reading
 skipped. What was your capacity, 1 to 5, and your line for tonight?"* It does
 **not** re-ask the link states you already gave.
+
+**A skip on purpose** — on a chain whose `stretch` is marked excusable, a skip
+said *on purpose* maps to `e` with your own reason (*"skipped the stretch on
+purpose, I'm in a guest room"* → `e` for stretch, reason `guest room`, passed
+through `--excuse-file`). The guided prompt for an excusable link offers
+`done / floor / skipped / excused`, and the reason rides in the same answer:
+`excused — travel`. Three rules hold:
+
+- The harness **never invents a reason**. If you say a skip was deliberate but
+  not why, it asks one question for the missing reason —
+  *"What's the reason for excusing stretch?"* — and waits. It does not fill in
+  "travel" because you are away, or anything else you didn't say.
+- A skip with no *on purpose* stays **x** skipped. The harness doesn't upgrade a
+  plain miss to excused, and on a link the chain doesn't mark excusable the
+  binary refuses `e` — the harness relays that and asks whether it was `x` or
+  `f`.
+- Echo-and-confirm is unchanged: the assembled command, excuse file included, is
+  shown back and runs on your *"yes"*.
+
+Forgot to say it was deliberate? A skip on a sealed night can still become
+excused — *"Last night's stretch skip was on purpose, guest room"* → the harness
+assembles `lucid closeout amend --day @yesterday --excuse-file <file>` (the file
+holds `stretch: guest room`) and confirms first. It works within the backfill
+window and only turns a skipped excusable link into excused; done, floor and
+capacity stay as recorded.
 
 ## Reads run, writes confirm
 
@@ -427,6 +468,10 @@ unit you didn't give.
 - **A count that doesn't fit the chain** — if the states you give don't total
   your chain's link count (three characters for a three-link chain), the harness
   flags the mismatch and asks, rather than padding or trimming to fit.
+- **A deliberate skip with no reason** — *"Close me out — skipped the stretch on
+  purpose."* An excused link needs its why, so the harness
+  asks one question for the missing reason (*"What's the reason?"*) rather than
+  supplying one.
 - **A use with no intent** — *"Had some cake last night."* A limit use needs its
   intent, and the binary refuses to guess it, so the harness asks *"Planned, or a
   slip?"* rather than picking one.

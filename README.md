@@ -290,7 +290,7 @@ error or breached gate, `2` usage / flag-parse error. Usage errors print on stde
 | `obs [kind] [value…]`<br>`obs void <obs-id>` | *same as `log`* (none on `void`) | One-line health/context micro-log — pain, mood, sleep, place, a measurement (`obs measurement <metric> <value> <unit>`). Inventory, never obligation. `obs void` retracts a mistaken measurement reading by its receipt — append-only, both records kept; re-log the right value with `--day`. |
 | `attach <path>` | `--caption` `--day` `--source` `--channel` `--harness` `--to` | Attach a photo or file to a logical day — optionally linking it to what it's about at capture time (`--to <kind>:<key>`, repeatable). |
 | `mode <green\|yellow\|red>` | `--day` | Declare today's capacity mode; the floor drops with it (rejected after the bell). |
-| `closeout [today\|skip\|backfill] [compact form…]` | `--day` | The two-minute nightly close-out — record the day's committed practice. Idempotent per logical day. |
+| `closeout [today\|skip\|backfill\|amend] [compact form…]` | `--day` `--journal-file` `--excuse` `--excuse-file` | The two-minute nightly close-out — record the day's committed practice. Idempotent per logical day. A link the chain marks excusable can be recorded as excused (`e`), always with a reason; `amend` corrects a sealed day's journal or turns a skipped excusable link into excused. |
 
 <br/>
 
