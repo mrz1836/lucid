@@ -329,7 +329,7 @@ string:
 A reason is trimmed of surrounding whitespace, must not be empty, and is
 then stored verbatim. Naming the same link twice across either source,
 giving a reason for a link not marked `e`, and naming a link the chain
-does not have are each refused. A file for the example above:
+does not have are each refused. An `--excuse-file` holding one excuse:
 
 ```
 stretch: guest room
@@ -364,11 +364,9 @@ reordered at a Retro. Records are never re-scored against a later chain.
   removed mid-window is scored over the days it existed, and no link key
   is ever hardcoded.
 
-**Never silent.** Excused links show on every local surface — exact
-output in [`../usage/commands.md`](../usage/commands.md)
-([§closeout](../usage/commands.md#closeout),
-[§metrics](../usage/commands.md#metrics),
-[§status](../usage/commands.md#status), [§day](../usage/commands.md#day)):
+**Never silent.** Excused links show on every local surface; the
+[usage reference](../usage/README.md) pins the exact output in its
+closeout, metrics, status and day sections:
 
 * **`metrics`** (human and `--json`) — the per-link block over its 30-day
   window: every current link in chain order, then any key found only in
@@ -415,7 +413,7 @@ only change a sealed day's link states accept:
 * **`x` → `e` only.** A done or floor link, an already-excused link, a
   non-excusable link, the survival link and the capacity all stay as
   recorded, and each attempt is refused; a positional compact form or a
-  capacity is a usage error.
+  capacity is refused too, because `amend` takes no positional words.
 * **The window** is 0 to `backfill_window_days` days back (default 7),
   counted from today's logical day, so tonight's sealed day can be
   amended.
