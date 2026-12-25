@@ -77,7 +77,7 @@ func statusLines(st engine.Status) []string {
 	return lines
 }
 
-// excusedSummaryLine renders the status excused summary (usage/commands.md
+// excusedSummaryLine renders the status excused summary (the usage reference
 // §status): the count of excused link-days over the trailing 30 days, then each
 // excuse as its date, link key and verbatim reason, in the summary's order.
 func excusedSummaryLine(s engine.ExcusedSummary) string {

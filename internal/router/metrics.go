@@ -115,7 +115,7 @@ func metricsLines(m engine.Metrics) []string {
 	return lines
 }
 
-// linkBlockLines renders the per-link block (usage/commands.md §metrics): the
+// linkBlockLines renders the per-link block (the usage reference §metrics): the
 // `Links, last 30 days:` header, one indented line per row in block order with
 // each excuse's date and reason indented under its link, oldest first, then one
 // `Excuse budget:` line per row over the chain's optional budget. With no rows

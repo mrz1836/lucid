@@ -232,7 +232,7 @@ func engineDayLine(rec engine.DayRecord) string {
 }
 
 // dayLinksLine renders a folded day record's link states as one inventory line
-// (usage/commands.md §day): each link and its recorded state, the current
+// (the usage reference §day): each link and its recorded state, the current
 // chain's links first in chain order, then any key no longer in the chain,
 // sorted. An excused link carries its reason in parentheses. The record is read
 // as written, never re-scored against the current chain, so a past excuse
