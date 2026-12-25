@@ -368,7 +368,7 @@ func TestRouterBackfillExcuses(t *testing.T) {
 // excuses disagreeing is refused before the journal is written.
 func TestRouterAmendExcuses(t *testing.T) {
 	night := atUTC(2026, 12, 20, 22, 0)
-	seed := func(t *testing.T, r *Router, day int, links map[string]string, excuses map[string]string) {
+	seed := func(t *testing.T, r *Router, day int, links, excuses map[string]string) {
 		t.Helper()
 		_, err := r.Closeout(CloseoutRequest{
 			Now: atUTC(2026, 12, day, 22, 0), Links: links, Excuses: excuses, Capacity: 3, Journal: "seeded",
