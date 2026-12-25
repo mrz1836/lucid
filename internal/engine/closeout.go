@@ -123,10 +123,18 @@ func orDefaultProfile(p string) string {
 // prompt per link, then capacity, then the journal line — proving the
 // two-minute budget by construction (engine-module.md: close-out shows ≤
 // (links + 3) prompts). The limiter tag rides on the capacity prompt, so
-// the plan is exactly links + 2, comfortably within the ceiling.
+// the plan is exactly links + 2, comfortably within the ceiling. A link the
+// chain marks excusable also offers excused and takes its reason inline in
+// the same answer (engine-module.md §"Excused links"); the at-most-one
+// follow-up for a missing reason (GuidedExcuseFollowUp) still fits the
+// links + 3 ceiling. Every other prompt is unchanged.
 func GuidedPrompts(chain ChainConfig) []string {
 	prompts := make([]string, 0, len(chain.Links)+2)
 	for _, l := range chain.Links {
+		if chain.LinkExcusable(l.Key) {
+			prompts = append(prompts, fmt.Sprintf("%s — done / floor / skipped / excused (say why)?", l.Name))
+			continue
+		}
 		prompts = append(prompts, fmt.Sprintf("%s — done / floor / skipped?", l.Name))
 	}
 	prompts = append(
@@ -140,6 +148,23 @@ func GuidedPrompts(chain ChainConfig) []string {
 // PromptBudget returns the ceiling for a chain's close-out prompt count:
 // links + 3 (engine-module.md §Phase 8 acceptance).
 func PromptBudget(chain ChainConfig) int { return len(chain.Links) + 3 }
+
+// GuidedExcuseFollowUp is the guided close-out's single follow-up question
+// for excused links answered without a reason (engine-module.md step 3):
+// names are the links' display names, in chain order. One name reads
+// "Reason for excusing Stretch?"; several share one question, so the flow
+// never asks more than once. It returns "" when no reason is missing.
+func GuidedExcuseFollowUp(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Reason for excusing %s?", names[0])
+	default:
+		list := strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+		return fmt.Sprintf("Reasons for excusing %s?", list)
+	}
+}
 
 // compactStatus maps a compact-form character to a link status (d done,
 // f floor, x skipped, e excused), reporting whether the character is

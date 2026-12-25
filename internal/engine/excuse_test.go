@@ -786,3 +786,89 @@ func TestExcuseErrorCopy(t *testing.T) {
 	assert.Empty(t, unknown.ID())
 	assert.True(t, strings.HasSuffix(unknown.Error(), "Nothing was saved."))
 }
+
+// TestGuidedPromptsExcusable: an excusable link offers excused with its
+// reason inline, every other prompt is unchanged, and the plan plus the one
+// follow-up stays within the links + 3 two-minute budget for any number of
+// excusable links.
+func TestGuidedPromptsExcusable(t *testing.T) {
+	const (
+		plain     = " — done / floor / skipped?"
+		excusable = " — done / floor / skipped / excused (say why)?"
+	)
+	noneExcusable := func() ChainConfig {
+		c := excuseChain()
+		for i := range c.Links {
+			c.Links[i].Excusable = false
+		}
+		return c
+	}
+	allExcusable := func() ChainConfig {
+		c := excuseChain()
+		for i := range c.Links {
+			c.Links[i].Excusable = true // the survival link stays plain anyway
+		}
+		return c
+	}
+	cases := []struct {
+		name  string
+		chain ChainConfig
+		want  []string
+	}{
+		{
+			name:  "none_excusable",
+			chain: noneExcusable(),
+			want:  []string{"Read in bed" + plain, "Stretch" + plain, "Lights out" + plain},
+		},
+		{
+			name:  "one_excusable",
+			chain: excuseChain(),
+			want:  []string{"Read in bed" + plain, "Stretch" + excusable, "Lights out" + plain},
+		},
+		{
+			name:  "all_excusable_survival_stays_plain",
+			chain: allExcusable(),
+			want:  []string{"Read in bed" + plain, "Stretch" + excusable, "Lights out" + excusable},
+		},
+		{
+			name: "five_links_excusable_first_and_last",
+			chain: shapedChain([]string{"journal", "stretch", "dock", "read", "lights-out"},
+				"dock", "journal", "lights-out"),
+			want: []string{
+				"journal" + excusable, "stretch" + plain, "dock" + plain, "read" + plain, "lights-out" + excusable,
+			},
+		},
+		{
+			name:  "default_chain_unchanged",
+			chain: DefaultChain(),
+			want:  []string{"One journal line" + plain, "Phone to charger" + plain, "Read in bed" + plain},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prompts := GuidedPrompts(tc.chain)
+			require.Len(t, prompts, len(tc.chain.Links)+2)
+			assert.Equal(t, tc.want, prompts[:len(tc.chain.Links)])
+			assert.Equal(t, []string{"Capacity (1–5) and an optional one-word limiter?", "One journal line?"},
+				prompts[len(tc.chain.Links):])
+			assert.LessOrEqual(t, len(prompts)+1, PromptBudget(tc.chain),
+				"the prompt plan plus the one excuse follow-up must fit links + 3")
+		})
+	}
+
+	followUps := []struct {
+		name  string
+		names []string
+		want  string
+	}{
+		{"none_missing", nil, ""},
+		{"one_missing", []string{"Stretch"}, "Reason for excusing Stretch?"},
+		{"two_missing", []string{"Stretch", "Lights out"}, "Reasons for excusing Stretch and Lights out?"},
+		{"three_missing", []string{"One journal line", "Stretch", "Lights out"}, "Reasons for excusing One journal line, Stretch and Lights out?"},
+	}
+	for _, tc := range followUps {
+		t.Run("follow_up/"+tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, GuidedExcuseFollowUp(tc.names))
+		})
+	}
+}
