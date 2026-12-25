@@ -17,7 +17,7 @@ import (
 // chainFilePath is the Ledger-relative path the chain check reports against.
 const chainFilePath = "engine/chain.json"
 
-// The chain sub-rules (engine-module.md §chain.json; commands.md §validate).
+// The chain sub-rules (engine-module.md §chain.json; the usage reference §validate).
 // The three load-time rules reuse the engine's names
 // (engine.ChainRuleSurvivalExcusable, engine.ChainRuleExcusableType,
 // engine.ChainRuleExcuseBudget), so a load refusal and a validate finding
