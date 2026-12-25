@@ -7,11 +7,14 @@ import (
 )
 
 // Link statuses recorded per link in a day record (engine-module.md
-// §"/closeout sequence" step 3).
+// §"/closeout sequence" step 3). StatusExcused is a deliberate, reasoned
+// "not tonight" on a link the chain marks excusable (engine-module.md
+// §"Excused links"): neither done nor a miss, and neutral for floor_day.
 const (
 	StatusDone    = "done"
 	StatusFloor   = "floor"
 	StatusSkipped = "skipped"
+	StatusExcused = "excused"
 )
 
 // Mode is a declared Engine day mode (engine-module.md §2). A defined string

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Chain rules for the excused-link fields of chain.json (engine-module.md
@@ -95,4 +97,262 @@ func (c ChainConfig) ValidateExcuses() error {
 		}
 	}
 	return nil
+}
+
+// Excuse sources, as named in an ExcuseSpec. Both are parsed by the same
+// rules (engine-module.md §"Excused links").
+const (
+	// ExcuseSourceFlag is a repeatable --excuse <link>:<reason>.
+	ExcuseSourceFlag = "--excuse"
+	// ExcuseSourceFile is one "link: reason" line of --excuse-file.
+	ExcuseSourceFile = "--excuse-file"
+)
+
+// ExcuseSpec is one excuse as given: a link key and its reason, both
+// trimmed, and the source it came from (ExcuseSourceFlag or
+// ExcuseSourceFile).
+type ExcuseSpec struct {
+	Link   string
+	Reason string
+	Source string
+}
+
+// ExcuseCode names one excused-link refusal (error-states.md Ex-1 to
+// Ex-9). Ex-4 has two codes, one per copy variant.
+type ExcuseCode string
+
+// The excuse refusal codes, each mapped to its error-states.md row by
+// ExcuseError.ID and to its fixed copy by ExcuseError.Error.
+const (
+	ExcuseNotExcusable   ExcuseCode = "not-excusable"    // Ex-1
+	ExcuseSurvivalLink   ExcuseCode = "survival-link"    // Ex-2
+	ExcuseNoReason       ExcuseCode = "no-reason"        // Ex-3
+	ExcuseMalformed      ExcuseCode = "malformed"        // Ex-4, no colon or an empty link
+	ExcuseEmptyReason    ExcuseCode = "empty-reason"     // Ex-4, an empty reason
+	ExcuseReasonWithoutE ExcuseCode = "reason-without-e" // Ex-5
+	ExcuseUnknownLink    ExcuseCode = "unknown-link"     // Ex-6
+	ExcuseDuplicate      ExcuseCode = "duplicate"        // Ex-7
+	ExcuseBothStdin      ExcuseCode = "both-stdin"       // Ex-8
+	ExcuseWithSkip       ExcuseCode = "with-skip"        // Ex-9
+)
+
+// ExcuseError is an excused-link refusal decided before any write
+// (error-states.md Ex-1 to Ex-9). Error returns the fixed, non-shaming
+// copy with its placeholders filled: Link is the link key, Value the
+// malformed excuse as given, and Links the chain's link keys in chain
+// order (for an unknown link).
+type ExcuseError struct {
+	Code  ExcuseCode
+	Link  string
+	Value string
+	Links []string
+}
+
+// ID returns the error-states.md row the refusal belongs to ("Ex-1" …
+// "Ex-9"), or "" for an unrecognized code.
+func (e *ExcuseError) ID() string {
+	switch e.Code {
+	case ExcuseNotExcusable:
+		return "Ex-1"
+	case ExcuseSurvivalLink:
+		return "Ex-2"
+	case ExcuseNoReason:
+		return "Ex-3"
+	case ExcuseMalformed, ExcuseEmptyReason:
+		return "Ex-4"
+	case ExcuseReasonWithoutE:
+		return "Ex-5"
+	case ExcuseUnknownLink:
+		return "Ex-6"
+	case ExcuseDuplicate:
+		return "Ex-7"
+	case ExcuseBothStdin:
+		return "Ex-8"
+	case ExcuseWithSkip:
+		return "Ex-9"
+	default:
+		return ""
+	}
+}
+
+// Error returns the error-states.md copy for the refusal. Every variant
+// ends with "Nothing was saved." because each is decided before any write.
+func (e *ExcuseError) Error() string {
+	switch e.Code {
+	case ExcuseNotExcusable:
+		return fmt.Sprintf(`"%s" isn't excusable — chain.json marks a link excusable with "excusable": true, `+
+			`and that changes only at a Retro. Record it as x or f tonight. Nothing was saved.`, e.Link)
+	case ExcuseSurvivalLink:
+		return fmt.Sprintf(`"%s" is the survival link, so it can't be excused — the day counts on it. `+
+			`Record it as d, f or x. Nothing was saved.`, e.Link)
+	case ExcuseNoReason:
+		return fmt.Sprintf(`"%s" is marked e (excused) but has no reason — add --excuse <link>:<reason>, `+
+			`or a "<link>: <reason>" line in --excuse-file. Nothing was saved.`, e.Link)
+	case ExcuseMalformed:
+		return fmt.Sprintf(`--excuse wants <link>:<reason>, got "%s". Nothing was saved.`, e.Value)
+	case ExcuseEmptyReason:
+		return fmt.Sprintf(`the reason for "%s" is empty — an excuse needs a few words of why. Nothing was saved.`, e.Link)
+	case ExcuseReasonWithoutE:
+		return fmt.Sprintf(`there's a reason for "%s", but it isn't marked e — mark it e in the compact form, `+
+			`or drop the reason. Nothing was saved.`, e.Link)
+	case ExcuseUnknownLink:
+		return fmt.Sprintf(`this chain has no link named "%s" — its links are %s. Nothing was saved.`,
+			e.Link, strings.Join(e.Links, ", "))
+	case ExcuseDuplicate:
+		return fmt.Sprintf(`"%s" has more than one reason — give one reason per link across --excuse `+
+			`and --excuse-file. Nothing was saved.`, e.Link)
+	case ExcuseBothStdin:
+		return `--journal-file - and --excuse-file - can't both read stdin — put one of them in a file. Nothing was saved.`
+	case ExcuseWithSkip:
+		return `--excuse has no meaning with skip — a recorded miss has no link states to excuse. Nothing was saved.`
+	default:
+		return "the excuse could not be recorded. Nothing was saved."
+	}
+}
+
+// ParseExcuseSpec parses one excuse, "<link>:<reason>", from source
+// (engine-module.md §"Excused links"). It splits on the first ":", so a
+// reason may itself hold a colon; both halves are trimmed, and both must be
+// non-empty. A value with no colon or an empty link, and an empty reason,
+// are refused (Ex-4).
+func ParseExcuseSpec(s, source string) (ExcuseSpec, error) {
+	link, reason, ok := strings.Cut(s, ":")
+	link = strings.TrimSpace(link)
+	if !ok || link == "" {
+		return ExcuseSpec{}, &ExcuseError{Code: ExcuseMalformed, Value: s}
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ExcuseSpec{}, &ExcuseError{Code: ExcuseEmptyReason, Link: link}
+	}
+	return ExcuseSpec{Link: link, Reason: reason, Source: source}, nil
+}
+
+// ParseExcuseFile parses an --excuse-file body: one "link: reason" per
+// line, each split by ParseExcuseSpec's rules. Blank lines are skipped and
+// a trailing carriage return is dropped with the surrounding whitespace.
+// The first malformed line refuses the whole file (Ex-4), quoting the
+// trimmed line.
+func ParseExcuseFile(body string) ([]ExcuseSpec, error) {
+	var specs []ExcuseSpec
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		spec, err := ParseExcuseSpec(line, ExcuseSourceFile)
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+// ResolveExcuses decides whether a close-out's excused links and the
+// excuses given for them agree with the chain, before anything is written
+// (engine-module.md §"Excused links"). links is the parsed link-state map
+// (ParseCompact's output) and specs every excuse from --excuse and
+// --excuse-file. It returns the reasons keyed by link — nil when no link is
+// excused — or the first refusal as an *ExcuseError, checking in this order
+// and in chain order within each step:
+//
+//  1. a malformed excuse — an empty link or reason (Ex-4);
+//  2. an excuse naming a link the chain does not have (Ex-6);
+//  3. the same link given more than one reason (Ex-7);
+//  4. e on the survival link (Ex-2);
+//  5. e on a link the chain does not mark excusable (Ex-1);
+//  6. a reason for a link not marked e (Ex-5);
+//  7. e with no reason (Ex-3).
+//
+// Reasons are stored trimmed and otherwise verbatim. No link key is
+// hardcoded: every rule reads the chain as it stands at write time.
+func ResolveExcuses(chain ChainConfig, links map[string]string, specs []ExcuseSpec) (map[string]string, error) {
+	keys := chain.LinkKeys()
+	reasons, err := groupExcuseSpecs(keys, specs)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkExcusedStates(chain, keys, links, reasons); err != nil {
+		return nil, err
+	}
+	var out map[string]string
+	for _, k := range keys { // 7. an e without a reason
+		if links[k] != StatusExcused {
+			continue
+		}
+		if len(reasons[k]) == 0 {
+			return nil, &ExcuseError{Code: ExcuseNoReason, Link: k}
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[k] = reasons[k][0]
+	}
+	return out, nil
+}
+
+// groupExcuseSpecs runs ResolveExcuses' spec-only steps — malformed (1),
+// unknown link (2), the same link twice (3) — and returns the trimmed
+// reasons grouped by link.
+func groupExcuseSpecs(keys []string, specs []ExcuseSpec) (map[string][]string, error) {
+	ordered := orderSpecs(keys, specs)
+	for _, sp := range ordered { // 1. malformed
+		if sp.Link == "" {
+			return nil, &ExcuseError{Code: ExcuseMalformed, Value: sp.Link + ":" + sp.Reason}
+		}
+		if sp.Reason == "" {
+			return nil, &ExcuseError{Code: ExcuseEmptyReason, Link: sp.Link}
+		}
+	}
+	reasons := make(map[string][]string, len(ordered))
+	for _, sp := range ordered { // 2. unknown link
+		if !slices.Contains(keys, sp.Link) {
+			return nil, &ExcuseError{Code: ExcuseUnknownLink, Link: sp.Link, Links: keys}
+		}
+		reasons[sp.Link] = append(reasons[sp.Link], sp.Reason)
+	}
+	for _, k := range keys { // 3. the same link twice
+		if len(reasons[k]) > 1 {
+			return nil, &ExcuseError{Code: ExcuseDuplicate, Link: k}
+		}
+	}
+	return reasons, nil
+}
+
+// checkExcusedStates runs ResolveExcuses' state steps — e on the survival
+// link (4), e on a link not marked excusable (5), a reason without an e (6).
+func checkExcusedStates(chain ChainConfig, keys []string, links map[string]string, reasons map[string][]string) error {
+	if links[chain.SurvivalLink] == StatusExcused { // 4. the survival link
+		return &ExcuseError{Code: ExcuseSurvivalLink, Link: chain.SurvivalLink}
+	}
+	for _, k := range keys { // 5. a link not marked excusable
+		if links[k] == StatusExcused && !chain.LinkExcusable(k) {
+			return &ExcuseError{Code: ExcuseNotExcusable, Link: k}
+		}
+	}
+	for _, k := range keys { // 6. a reason without an e
+		if len(reasons[k]) > 0 && links[k] != StatusExcused {
+			return &ExcuseError{Code: ExcuseReasonWithoutE, Link: k}
+		}
+	}
+	return nil
+}
+
+// orderSpecs returns the specs trimmed and stably sorted into chain order;
+// specs naming a link the chain does not have keep their given order after
+// the chain's links.
+func orderSpecs(keys []string, specs []ExcuseSpec) []ExcuseSpec {
+	out := make([]ExcuseSpec, len(specs))
+	for i, sp := range specs {
+		out[i] = ExcuseSpec{Link: strings.TrimSpace(sp.Link), Reason: strings.TrimSpace(sp.Reason), Source: sp.Source}
+	}
+	pos := func(link string) int {
+		if i := slices.Index(keys, link); i >= 0 {
+			return i
+		}
+		return len(keys)
+	}
+	slices.SortStableFunc(out, func(a, b ExcuseSpec) int { return pos(a.Link) - pos(b.Link) })
+	return out
 }

@@ -142,7 +142,9 @@ func GuidedPrompts(chain ChainConfig) []string {
 func PromptBudget(chain ChainConfig) int { return len(chain.Links) + 3 }
 
 // compactStatus maps a compact-form character to a link status (d done,
-// f floor, x skipped), reporting whether the character is recognized.
+// f floor, x skipped, e excused), reporting whether the character is
+// recognized. The parser accepts e on any link; whether that link may be
+// excused, and with which reason, is ResolveExcuses' decision.
 func compactStatus(r rune) (string, bool) {
 	switch r {
 	case 'd':
@@ -151,6 +153,8 @@ func compactStatus(r rune) (string, bool) {
 		return StatusFloor, true
 	case 'x':
 		return StatusSkipped, true
+	case 'e':
+		return StatusExcused, true
 	default:
 		return "", false
 	}
@@ -161,12 +165,14 @@ func compactStatus(r rune) (string, bool) {
 //
 //	dfx 3/wrist Long day but the chain ran.
 //
-// one character per link in chain order (d done, f floor, x skipped), a
-// capacity digit with optional /tag, then the journal line. It is a
-// deterministic parser; the same string always yields the same input,
-// identical to what the guided flow would build. It fills Links, Capacity,
-// LimiterTag, and returns the journal line; timing/profile fields are set
-// by the caller.
+// one character per link in chain order (d done, f floor, x skipped,
+// e excused), a capacity digit with optional /tag, then the journal line.
+// It is a deterministic parser; the same string always yields the same
+// input, identical to what the guided flow would build. It fills Links,
+// Capacity, LimiterTag, and returns the journal line; timing/profile
+// fields are set by the caller. An e is only parsed here — the caller runs
+// ResolveExcuses before anything is written, which refuses e on a link
+// that cannot be excused or that has no reason.
 func ParseCompact(chain ChainConfig, s string) (links map[string]string, capacity int, limiterTag, journal string, err error) {
 	fields := strings.SplitN(strings.TrimSpace(s), " ", 3)
 	if len(fields) < 2 {
@@ -182,7 +188,7 @@ func ParseCompact(chain ChainConfig, s string) (links map[string]string, capacit
 	for i, r := range chars {
 		st, ok := compactStatus(r)
 		if !ok {
-			return nil, 0, "", "", fmt.Errorf("engine: unknown link char %q (want d/f/x)", string(r))
+			return nil, 0, "", "", fmt.Errorf("engine: unknown link char %q (want d/f/x/e)", string(r))
 		}
 		links[keys[i]] = st
 	}

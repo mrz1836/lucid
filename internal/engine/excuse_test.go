@@ -2,6 +2,8 @@ package engine
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,7 +92,7 @@ func TestChainExcusableDefaults(t *testing.T) {
 		{"excusable_link", excuseChain, "stretch", true},
 		{"absent_field_link", excuseChain, "lights-out", false},
 		{"survival_link", excuseChain, "read", false},
-		{"unknown_link", excuseChain, "nap", false},
+		{"unknown_link", excuseChain, "journal", false},
 		{"survival_marked_excusable_still_false", func() ChainConfig {
 			c := excuseChain()
 			c.Links[0].Excusable = true
@@ -211,4 +213,576 @@ func TestExcuseBudgetValidation(t *testing.T) {
 		cre := chainRule(t, c.ValidateExcuses())
 		assert.Equal(t, ExcuseBudgetFieldWindowDays, cre.Field)
 	})
+}
+
+// excuseErr unwraps err into an *ExcuseError, failing the test otherwise.
+func excuseErr(t *testing.T, err error) *ExcuseError {
+	t.Helper()
+	var ee *ExcuseError
+	require.ErrorAs(t, err, &ee)
+	return ee
+}
+
+// shapedChain builds a synthetic chain from keys in the given order, with
+// the survival link and the excusable links named explicitly — so the same
+// tests run against chains of any length and ordering.
+func shapedChain(keys []string, survival string, excusable ...string) ChainConfig {
+	c := DefaultChain()
+	c.Links = make([]Link, len(keys))
+	for i, k := range keys {
+		c.Links[i] = Link{Key: k, Name: k, Floor: "a little", Excusable: slices.Contains(excusable, k)}
+	}
+	c.SurvivalLink = survival
+	return c
+}
+
+// TestParseCompactExcused: the compact parser maps e to excused on any link
+// (ResolveExcuses decides whether it may stand), and still refuses a wrong
+// character count or an unknown character.
+func TestParseCompactExcused(t *testing.T) {
+	chain := excuseChain()
+
+	t.Run("e_parses_to_excused", func(t *testing.T) {
+		links, capacity, tag, journal, err := ParseCompact(chain, "dex 4/travel Quiet night away.")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"read": StatusDone, "stretch": StatusExcused, "lights-out": StatusSkipped}, links)
+		assert.Equal(t, 4, capacity)
+		assert.Equal(t, "travel", tag)
+		assert.Equal(t, "Quiet night away.", journal)
+	})
+
+	t.Run("e_on_any_link_parses", func(t *testing.T) {
+		links, _, _, _, err := ParseCompact(chain, "eee 3")
+		require.NoError(t, err)
+		for _, k := range chain.LinkKeys() {
+			assert.Equal(t, StatusExcused, links[k])
+		}
+	})
+
+	refusals := []struct {
+		name    string
+		in      string
+		wantErr string
+	}{
+		{"char_count_too_few", "de 3", "compact form has 2 link chars, chain has 3 links"},
+		{"char_count_too_many", "dexd 3", "compact form has 4 link chars, chain has 3 links"},
+		{"unknown_char", "dez 3", `unknown link char "z" (want d/f/x/e)`},
+		{"uppercase_e_unknown", "dEx 3", `unknown link char "E" (want d/f/x/e)`},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			links, _, _, _, err := ParseCompact(chain, tc.in)
+			require.Error(t, err)
+			assert.Nil(t, links)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// TestParseCompactExcused_ChainShapes: e works for any chain length and
+// order, with the excusable link first, in the middle or last — no link
+// key or position is hardcoded.
+func TestParseCompactExcused_ChainShapes(t *testing.T) {
+	cases := []struct {
+		name      string
+		chain     ChainConfig
+		compact   string
+		specs     []ExcuseSpec
+		want      map[string]string
+		wantCode  ExcuseCode
+		wantLink  string
+		wantState map[string]string
+	}{
+		{
+			name:     "one_link_survival_only",
+			chain:    shapedChain([]string{"lights-out"}, "lights-out"),
+			compact:  "e 3",
+			specs:    []ExcuseSpec{{Link: "lights-out", Reason: "travel"}},
+			wantCode: ExcuseSurvivalLink, wantLink: "lights-out",
+			wantState: map[string]string{"lights-out": StatusExcused},
+		},
+		{
+			name:      "one_link_no_excuse",
+			chain:     shapedChain([]string{"lights-out"}, "lights-out"),
+			compact:   "d 3",
+			wantState: map[string]string{"lights-out": StatusDone},
+		},
+		{
+			name:      "three_links_excusable_first",
+			chain:     shapedChain([]string{"stretch", "read", "lights-out"}, "read", "stretch"),
+			compact:   "edd 4",
+			specs:     []ExcuseSpec{{Link: "stretch", Reason: "travel"}},
+			want:      map[string]string{"stretch": "travel"},
+			wantState: map[string]string{"stretch": StatusExcused, "read": StatusDone, "lights-out": StatusDone},
+		},
+		{
+			name:      "three_links_excusable_middle",
+			chain:     shapedChain([]string{"read", "stretch", "lights-out"}, "read", "stretch"),
+			compact:   "dex 4",
+			specs:     []ExcuseSpec{{Link: "stretch", Reason: "guest room"}},
+			want:      map[string]string{"stretch": "guest room"},
+			wantState: map[string]string{"read": StatusDone, "stretch": StatusExcused, "lights-out": StatusSkipped},
+		},
+		{
+			name:      "three_links_excusable_last",
+			chain:     shapedChain([]string{"lights-out", "read", "stretch"}, "read", "stretch"),
+			compact:   "fde 2",
+			specs:     []ExcuseSpec{{Link: "stretch", Reason: "travel"}},
+			want:      map[string]string{"stretch": "travel"},
+			wantState: map[string]string{"lights-out": StatusFloor, "read": StatusDone, "stretch": StatusExcused},
+		},
+		{
+			name:      "three_links_reordered_non_excusable_refused",
+			chain:     shapedChain([]string{"lights-out", "read", "stretch"}, "read", "stretch"),
+			compact:   "edd 2",
+			specs:     []ExcuseSpec{{Link: "lights-out", Reason: "travel"}},
+			wantCode:  ExcuseNotExcusable,
+			wantLink:  "lights-out",
+			wantState: map[string]string{"lights-out": StatusExcused, "read": StatusDone, "stretch": StatusDone},
+		},
+		{
+			name:    "five_links_excusable_first_and_last",
+			chain:   shapedChain([]string{"journal", "stretch", "dock", "read", "lights-out"}, "dock", "journal", "lights-out"),
+			compact: "eddde 5",
+			specs: []ExcuseSpec{
+				{Link: "lights-out", Reason: "guest room", Source: ExcuseSourceFile},
+				{Link: "journal", Reason: "travel", Source: ExcuseSourceFlag},
+			},
+			want: map[string]string{"journal": "travel", "lights-out": "guest room"},
+			wantState: map[string]string{
+				"journal": StatusExcused, "stretch": StatusDone, "dock": StatusDone,
+				"read": StatusDone, "lights-out": StatusExcused,
+			},
+		},
+		{
+			name:     "five_links_middle_non_excusable_refused",
+			chain:    shapedChain([]string{"journal", "stretch", "dock", "read", "lights-out"}, "dock", "journal", "lights-out"),
+			compact:  "ddxed 5",
+			specs:    []ExcuseSpec{{Link: "read", Reason: "travel"}},
+			wantCode: ExcuseNotExcusable, wantLink: "read",
+			wantState: map[string]string{
+				"journal": StatusDone, "stretch": StatusDone, "dock": StatusSkipped,
+				"read": StatusExcused, "lights-out": StatusDone,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			links, _, _, _, err := ParseCompact(tc.chain, tc.compact)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantState, links)
+
+			got, err := ResolveExcuses(tc.chain, links, tc.specs)
+			if tc.wantCode != "" {
+				ee := excuseErr(t, err)
+				assert.Equal(t, tc.wantCode, ee.Code)
+				assert.Equal(t, tc.wantLink, ee.Link)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestParseExcuseSpecs: an excuse splits on its first colon, both halves are
+// trimmed and must be non-empty; --excuse-file lines follow the same rules
+// with blank lines skipped.
+func TestParseExcuseSpecs(t *testing.T) {
+	specCases := []struct {
+		name     string
+		in       string
+		want     ExcuseSpec
+		wantCode ExcuseCode
+		wantMsg  string
+	}{
+		{name: "simple", in: "stretch:travel", want: ExcuseSpec{Link: "stretch", Reason: "travel", Source: ExcuseSourceFlag}},
+		{name: "first_colon_split", in: "stretch:a:b", want: ExcuseSpec{Link: "stretch", Reason: "a:b", Source: ExcuseSourceFlag}},
+		{name: "trimmed", in: "  stretch :  guest room  ", want: ExcuseSpec{Link: "stretch", Reason: "guest room", Source: ExcuseSourceFlag}},
+		{name: "inner_spaces_kept", in: "lights-out:guest  room, travel", want: ExcuseSpec{Link: "lights-out", Reason: "guest  room, travel", Source: ExcuseSourceFlag}},
+		{
+			name: "no_colon", in: "stretch", wantCode: ExcuseMalformed,
+			wantMsg: `--excuse wants <link>:<reason>, got "stretch". Nothing was saved.`,
+		},
+		{
+			name: "empty_link", in: ":travel", wantCode: ExcuseMalformed,
+			wantMsg: `--excuse wants <link>:<reason>, got ":travel". Nothing was saved.`,
+		},
+		{
+			name: "blank_link", in: "   :travel", wantCode: ExcuseMalformed,
+			wantMsg: `--excuse wants <link>:<reason>, got "   :travel". Nothing was saved.`,
+		},
+		{
+			name: "empty_reason", in: "stretch:", wantCode: ExcuseEmptyReason,
+			wantMsg: `the reason for "stretch" is empty — an excuse needs a few words of why. Nothing was saved.`,
+		},
+		{
+			name: "blank_reason", in: "stretch:   ", wantCode: ExcuseEmptyReason,
+			wantMsg: `the reason for "stretch" is empty — an excuse needs a few words of why. Nothing was saved.`,
+		},
+		{name: "empty_value", in: "", wantCode: ExcuseMalformed, wantMsg: `--excuse wants <link>:<reason>, got "". Nothing was saved.`},
+	}
+	for _, tc := range specCases {
+		t.Run("spec/"+tc.name, func(t *testing.T) {
+			got, err := ParseExcuseSpec(tc.in, ExcuseSourceFlag)
+			if tc.wantCode != "" {
+				ee := excuseErr(t, err)
+				assert.Equal(t, tc.wantCode, ee.Code)
+				assert.Equal(t, "Ex-4", ee.ID())
+				assert.Equal(t, tc.wantMsg, ee.Error())
+				assert.Equal(t, ExcuseSpec{}, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	fileCases := []struct {
+		name     string
+		body     string
+		want     []ExcuseSpec
+		wantCode ExcuseCode
+		wantMsg  string
+	}{
+		{name: "empty_body", body: "", want: nil},
+		{name: "only_blank_lines", body: "\n   \n\t\n", want: nil},
+		{
+			name: "file_lines",
+			body: "stretch: guest room\nlights-out: travel\n",
+			want: []ExcuseSpec{
+				{Link: "stretch", Reason: "guest room", Source: ExcuseSourceFile},
+				{Link: "lights-out", Reason: "travel", Source: ExcuseSourceFile},
+			},
+		},
+		{
+			name: "blank_lines_skipped",
+			body: "\n\nstretch: guest room\n\n   \nlights-out: travel",
+			want: []ExcuseSpec{
+				{Link: "stretch", Reason: "guest room", Source: ExcuseSourceFile},
+				{Link: "lights-out", Reason: "travel", Source: ExcuseSourceFile},
+			},
+		},
+		{
+			name: "crlf_lines",
+			body: "stretch: guest room\r\nlights-out: travel\r\n",
+			want: []ExcuseSpec{
+				{Link: "stretch", Reason: "guest room", Source: ExcuseSourceFile},
+				{Link: "lights-out", Reason: "travel", Source: ExcuseSourceFile},
+			},
+		},
+		{
+			name: "shell_metacharacters_arrive_whole",
+			body: "stretch: guest room; & | \"travel\" (guest room) $HOME `travel`\n",
+			want: []ExcuseSpec{
+				{Link: "stretch", Reason: "guest room; & | \"travel\" (guest room) $HOME `travel`", Source: ExcuseSourceFile},
+			},
+		},
+		{
+			name: "first_colon_split", body: "stretch: guest room: travel",
+			want: []ExcuseSpec{{Link: "stretch", Reason: "guest room: travel", Source: ExcuseSourceFile}},
+		},
+		{
+			name: "malformed_line_refused", body: "stretch: travel\nlights-out travel\n", wantCode: ExcuseMalformed,
+			wantMsg: `--excuse wants <link>:<reason>, got "lights-out travel". Nothing was saved.`,
+		},
+		{
+			name: "empty_reason_line_refused", body: "stretch:\n", wantCode: ExcuseEmptyReason,
+			wantMsg: `the reason for "stretch" is empty — an excuse needs a few words of why. Nothing was saved.`,
+		},
+	}
+	for _, tc := range fileCases {
+		t.Run("file/"+tc.name, func(t *testing.T) {
+			got, err := ParseExcuseFile(tc.body)
+			if tc.wantCode != "" {
+				ee := excuseErr(t, err)
+				assert.Equal(t, tc.wantCode, ee.Code)
+				assert.Equal(t, tc.wantMsg, ee.Error())
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestResolveExcuses: one deterministic resolver decides every excuse
+// refusal, with the error-states.md copy, before anything is written.
+func TestResolveExcuses(t *testing.T) {
+	chain := excuseChain()
+	links := func(read, stretch, lightsOut string) map[string]string {
+		return map[string]string{"read": read, "stretch": stretch, "lights-out": lightsOut}
+	}
+	flag := func(link, reason string) ExcuseSpec {
+		return ExcuseSpec{Link: link, Reason: reason, Source: ExcuseSourceFlag}
+	}
+	file := func(link, reason string) ExcuseSpec {
+		return ExcuseSpec{Link: link, Reason: reason, Source: ExcuseSourceFile}
+	}
+
+	cases := []struct {
+		name     string
+		chain    ChainConfig
+		links    map[string]string
+		specs    []ExcuseSpec
+		want     map[string]string
+		wantCode ExcuseCode
+		wantID   string
+		wantMsg  string
+	}{
+		{
+			name:  "e_accepted",
+			links: links(StatusDone, StatusExcused, StatusSkipped),
+			specs: []ExcuseSpec{flag("stretch", "travel")},
+			want:  map[string]string{"stretch": "travel"},
+		},
+		{
+			name:  "e_accepted_from_file_trimmed",
+			links: links(StatusDone, StatusExcused, StatusDone),
+			specs: []ExcuseSpec{file("  stretch ", "  guest room  ")},
+			want:  map[string]string{"stretch": "guest room"},
+		},
+		{
+			name:  "no_e_no_excuses",
+			links: links(StatusDone, StatusSkipped, StatusFloor),
+			want:  nil,
+		},
+		{
+			name:  "skip_record_no_excuses",
+			links: map[string]string{},
+			want:  nil,
+		},
+		{
+			name: "every_link_excusable_two_excused",
+			chain: func() ChainConfig {
+				c := excuseChain()
+				c.Links[2].Excusable = true
+				return c
+			}(),
+			links: links(StatusFloor, StatusExcused, StatusExcused),
+			specs: []ExcuseSpec{file("lights-out", "guest room"), flag("stretch", "travel")},
+			want:  map[string]string{"stretch": "travel", "lights-out": "guest room"},
+		},
+		{
+			name:     "e_without_reason",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			wantCode: ExcuseNoReason, wantID: "Ex-3",
+			wantMsg: `"stretch" is marked e (excused) but has no reason — add --excuse <link>:<reason>, ` +
+				`or a "<link>: <reason>" line in --excuse-file. Nothing was saved.`,
+		},
+		{
+			name:     "e_on_survival",
+			links:    links(StatusExcused, StatusDone, StatusDone),
+			specs:    []ExcuseSpec{flag("read", "travel")},
+			wantCode: ExcuseSurvivalLink, wantID: "Ex-2",
+			wantMsg: `"read" is the survival link, so it can't be excused — the day counts on it. ` +
+				`Record it as d, f or x. Nothing was saved.`,
+		},
+		{
+			name: "e_on_survival_marked_excusable",
+			chain: func() ChainConfig {
+				c := excuseChain()
+				c.Links[0].Excusable = true
+				return c
+			}(),
+			links:    links(StatusExcused, StatusDone, StatusDone),
+			specs:    []ExcuseSpec{flag("read", "travel")},
+			wantCode: ExcuseSurvivalLink, wantID: "Ex-2",
+			wantMsg: `"read" is the survival link, so it can't be excused — the day counts on it. ` +
+				`Record it as d, f or x. Nothing was saved.`,
+		},
+		{
+			name:     "e_on_non_excusable",
+			links:    links(StatusDone, StatusDone, StatusExcused),
+			specs:    []ExcuseSpec{flag("lights-out", "travel")},
+			wantCode: ExcuseNotExcusable, wantID: "Ex-1",
+			wantMsg: `"lights-out" isn't excusable — chain.json marks a link excusable with "excusable": true, ` +
+				`and that changes only at a Retro. Record it as x or f tonight. Nothing was saved.`,
+		},
+		{
+			name:     "reason_without_e",
+			links:    links(StatusDone, StatusSkipped, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "travel")},
+			wantCode: ExcuseReasonWithoutE, wantID: "Ex-5",
+			wantMsg: `there's a reason for "stretch", but it isn't marked e — mark it e in the compact form, ` +
+				`or drop the reason. Nothing was saved.`,
+		},
+		{
+			name:     "reason_on_skip_record",
+			links:    map[string]string{},
+			specs:    []ExcuseSpec{flag("stretch", "travel")},
+			wantCode: ExcuseReasonWithoutE, wantID: "Ex-5",
+			wantMsg: `there's a reason for "stretch", but it isn't marked e — mark it e in the compact form, ` +
+				`or drop the reason. Nothing was saved.`,
+		},
+		{
+			name:     "unknown_link",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "travel"), flag("journal", "travel")},
+			wantCode: ExcuseUnknownLink, wantID: "Ex-6",
+			wantMsg: `this chain has no link named "journal" — its links are read, stretch, lights-out. Nothing was saved.`,
+		},
+		{
+			name:     "empty_reason",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "   ")},
+			wantCode: ExcuseEmptyReason, wantID: "Ex-4",
+			wantMsg: `the reason for "stretch" is empty — an excuse needs a few words of why. Nothing was saved.`,
+		},
+		{
+			name:     "empty_link",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("", "travel")},
+			wantCode: ExcuseMalformed, wantID: "Ex-4",
+			wantMsg: `--excuse wants <link>:<reason>, got ":travel". Nothing was saved.`,
+		},
+		{
+			name:     "same_link_twice",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "travel"), file("stretch", "guest room")},
+			wantCode: ExcuseDuplicate, wantID: "Ex-7",
+			wantMsg: `"stretch" has more than one reason — give one reason per link across --excuse ` +
+				`and --excuse-file. Nothing was saved.`,
+		},
+		{
+			name:     "same_link_twice_same_reason",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "travel"), flag("stretch", "travel")},
+			wantCode: ExcuseDuplicate, wantID: "Ex-7",
+			wantMsg: `"stretch" has more than one reason — give one reason per link across --excuse ` +
+				`and --excuse-file. Nothing was saved.`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.chain
+			if c.Links == nil {
+				c = chain
+			}
+			got, err := ResolveExcuses(c, tc.links, tc.specs)
+			if tc.wantCode == "" {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+				return
+			}
+			ee := excuseErr(t, err)
+			assert.Equal(t, tc.wantCode, ee.Code)
+			assert.Equal(t, tc.wantID, ee.ID())
+			assert.Equal(t, tc.wantMsg, ee.Error())
+			assert.Nil(t, got)
+		})
+	}
+
+	// precedence pins the PD4 order: each pair breaks two rules and the
+	// earlier step wins; within a step, chain order wins over spec order.
+	precedence := []struct {
+		name     string
+		chain    ChainConfig
+		links    map[string]string
+		specs    []ExcuseSpec
+		wantCode ExcuseCode
+		wantLink string
+	}{
+		{
+			name:     "malformed_before_unknown",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("journal", "travel"), flag("stretch", " ")},
+			wantCode: ExcuseEmptyReason, wantLink: "stretch",
+		},
+		{
+			name:     "unknown_before_duplicate",
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("stretch", "travel"), file("stretch", "guest room"), flag("dock", "travel")},
+			wantCode: ExcuseUnknownLink, wantLink: "dock",
+		},
+		{
+			name:     "duplicate_before_survival",
+			links:    links(StatusExcused, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("read", "travel"), flag("stretch", "travel"), file("stretch", "guest room")},
+			wantCode: ExcuseDuplicate, wantLink: "stretch",
+		},
+		{
+			name:     "survival_before_non_excusable",
+			links:    links(StatusExcused, StatusDone, StatusExcused),
+			specs:    []ExcuseSpec{flag("lights-out", "travel"), flag("read", "travel")},
+			wantCode: ExcuseSurvivalLink, wantLink: "read",
+		},
+		{
+			name:     "non_excusable_before_reason_without_e",
+			links:    links(StatusDone, StatusSkipped, StatusExcused),
+			specs:    []ExcuseSpec{flag("stretch", "travel"), flag("lights-out", "travel")},
+			wantCode: ExcuseNotExcusable, wantLink: "lights-out",
+		},
+		{
+			name: "reason_without_e_before_no_reason",
+			chain: func() ChainConfig {
+				c := excuseChain()
+				c.Links[2].Excusable = true
+				return c
+			}(),
+			links:    links(StatusDone, StatusExcused, StatusDone),
+			specs:    []ExcuseSpec{flag("lights-out", "travel")},
+			wantCode: ExcuseReasonWithoutE, wantLink: "lights-out",
+		},
+		{
+			name: "chain_order_within_a_step",
+			chain: shapedChain([]string{"journal", "read", "stretch", "lights-out"}, "read",
+				"stretch"),
+			links: map[string]string{
+				"journal": StatusExcused, "read": StatusDone, "stretch": StatusDone, "lights-out": StatusExcused,
+			},
+			specs:    []ExcuseSpec{flag("lights-out", "travel"), flag("journal", "travel")},
+			wantCode: ExcuseNotExcusable, wantLink: "journal",
+		},
+		{
+			name:  "duplicates_reported_in_chain_order",
+			chain: shapedChain([]string{"journal", "read", "stretch"}, "read", "journal", "stretch"),
+			links: map[string]string{"journal": StatusExcused, "read": StatusDone, "stretch": StatusExcused},
+			specs: []ExcuseSpec{
+				flag("stretch", "travel"), file("stretch", "guest room"),
+				flag("journal", "travel"), file("journal", "guest room"),
+			},
+			wantCode: ExcuseDuplicate, wantLink: "journal",
+		},
+	}
+	for _, tc := range precedence {
+		t.Run("precedence/"+tc.name, func(t *testing.T) {
+			c := tc.chain
+			if c.Links == nil {
+				c = chain
+			}
+			got, err := ResolveExcuses(c, tc.links, tc.specs)
+			ee := excuseErr(t, err)
+			assert.Equal(t, tc.wantCode, ee.Code)
+			assert.Equal(t, tc.wantLink, ee.Link)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+// TestExcuseErrorCopy pins the copy and row id of the refusals the CLI
+// raises before parsing (Ex-8, Ex-9), and that every code maps to a row.
+func TestExcuseErrorCopy(t *testing.T) {
+	assert.Equal(t,
+		`--journal-file - and --excuse-file - can't both read stdin — put one of them in a file. Nothing was saved.`,
+		(&ExcuseError{Code: ExcuseBothStdin}).Error())
+	assert.Equal(t, "Ex-8", (&ExcuseError{Code: ExcuseBothStdin}).ID())
+	assert.Equal(t,
+		`--excuse has no meaning with skip — a recorded miss has no link states to excuse. Nothing was saved.`,
+		(&ExcuseError{Code: ExcuseWithSkip}).Error())
+	assert.Equal(t, "Ex-9", (&ExcuseError{Code: ExcuseWithSkip}).ID())
+
+	for _, code := range []ExcuseCode{
+		ExcuseNotExcusable, ExcuseSurvivalLink, ExcuseNoReason, ExcuseMalformed, ExcuseEmptyReason,
+		ExcuseReasonWithoutE, ExcuseUnknownLink, ExcuseDuplicate, ExcuseBothStdin, ExcuseWithSkip,
+	} {
+		e := &ExcuseError{Code: code, Link: "stretch", Value: "stretch", Links: []string{"read", "stretch"}}
+		assert.NotEmptyf(t, e.ID(), "code %q has no error-states row", code)
+		assert.Truef(t, strings.HasSuffix(e.Error(), "Nothing was saved."), "code %q copy: %s", code, e.Error())
+	}
+	unknown := &ExcuseError{Code: "nope"}
+	assert.Empty(t, unknown.ID())
+	assert.True(t, strings.HasSuffix(unknown.Error(), "Nothing was saved."))
 }
