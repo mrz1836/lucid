@@ -502,7 +502,7 @@ func TestContact_CLI_PersonViewCarriesCheckIns(t *testing.T) {
 func TestContactCmd_HelpHasNoShameLanguage(t *testing.T) {
 	group := newContactCmd()
 	cmds := append([]*cobra.Command{group}, group.Commands()...)
-	require.Len(t, cmds, 8, "the group and its seven subcommands")
+	require.Len(t, cmds, 9, "the group and its eight subcommands")
 	for _, c := range cmds {
 		surfaces := []string{c.Short, c.Long, c.Example, c.LocalFlags().FlagUsages()}
 		require.NotEmpty(t, c.Short, c.Name())
