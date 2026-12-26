@@ -254,3 +254,16 @@ func (l ledgerAdapter) ReadAnchorEventsErr() (engine.AnchorEventLog, error) {
 // ReadChainRawErr returns chain.json's bytes and their read error; a missing
 // file surfaces as the storage error wrapping fs.ErrNotExist.
 func (l ledgerAdapter) ReadChainRawErr() ([]byte, error) { return l.a.ReadChainRaw() }
+
+// NudgeTemplates returns the nudge template paths the loaded lucid.json names —
+// workout.followup_template and weigh_in.template, enabled or not, empty paths
+// included — backing the nudges check. A config that cannot be loaded yields
+// none and no error: the schema check already reports it, so the nudges check
+// does not double-report.
+func (l ledgerAdapter) NudgeTemplates() ([]validate.NudgeTemplate, error) {
+	cfg, err := l.a.LoadConfig()
+	if err != nil {
+		return nil, nil //nolint:nilerr // a config load failure is the schema check's finding, not this check's
+	}
+	return validate.NudgeTemplatesOf(cfg), nil
+}

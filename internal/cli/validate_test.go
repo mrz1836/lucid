@@ -356,3 +356,49 @@ func TestValidateCLI_HalfWrittenPairRetryFinishes(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "validate: clean")
 }
+
+// TestValidateCLI_NudgesCheckFailsExit: `lucid validate` reads the nudge
+// templates the config names — even with the feature off — and a template with
+// an unknown placeholder makes it exit non-zero with a nudges error naming the
+// key (ADR-0017 §1; error-states.md Nd-5). Fixing the template makes it clean.
+// It runs outside any checkout, so only the Ledger checks run.
+func TestValidateCLI_NudgesCheckFailsExit(t *testing.T) {
+	isolatedHome(t)
+	t.Chdir(t.TempDir())
+	_, _, err := runRoot(t, BuildInfo{Version: "dev"}, "init")
+	require.NoError(t, err)
+
+	tpl := filepath.Join(t.TempDir(), "weigh-in.md")
+	require.NoError(t, os.WriteFile(tpl, []byte("Weigh-in time.\nToday: {{weight_today}}\n"), 0o600))
+	store, err := storage.Open()
+	require.NoError(t, err)
+	cfg, err := store.LoadConfig()
+	require.NoError(t, err)
+	require.False(t, cfg.WeighIn.Enabled, "the block stays off: a staged template is still checked")
+	cfg.WeighIn.Template = tpl
+	require.NoError(t, store.SaveConfig(cfg))
+
+	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "validate")
+	require.ErrorIs(t, err, errValidationFailed)
+	assert.Contains(t, out, "error nudges")
+	assert.Contains(t, out, tpl+":2")
+	assert.Contains(t, out,
+		"weigh_in.template: unknown placeholder {{weight_today}} — the weigh-in template takes {{last_weight}} and {{last_date}}")
+
+	jsonOut, _, err := runRoot(t, BuildInfo{Version: "dev"}, "validate", "--json")
+	require.ErrorIs(t, err, errValidationFailed)
+	var payload validateJSON
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &payload))
+	assert.False(t, payload.OK)
+	assert.Equal(t, 1, payload.Errors)
+	assert.Contains(t, payload.Ran, validate.CheckNudges)
+	require.Len(t, payload.Findings, 1)
+	assert.Equal(t, validate.CheckNudges, payload.Findings[0].Check)
+	assert.Equal(t, "unknown-placeholder", payload.Findings[0].Rule)
+
+	require.NoError(t, os.WriteFile(tpl, []byte("Weigh-in time.\nLast: {{last_weight}} ({{last_date}})\n"), 0o600))
+	clean, _, err := runRoot(t, BuildInfo{Version: "dev"}, "validate")
+	require.NoError(t, err)
+	assert.Contains(t, clean, "validate: clean")
+	assert.Contains(t, clean, "nudges")
+}

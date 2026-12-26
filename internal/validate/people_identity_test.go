@@ -156,11 +156,11 @@ func TestCheckPeopleIdentity_RunsOnlyWithTheLog(t *testing.T) {
 
 	rep, err := Run(Options{Ledger: &fakeLedger{people: []string{identityOldSam}}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckAnchors, CheckChain}, rep.Ran)
+	assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckAnchors, CheckChain, CheckNudges}, rep.Ran)
 
 	rep, err = Run(Options{Ledger: identityLedger(false, nil)})
 	require.NoError(t, err)
-	assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckPeopleIdentity, CheckAnchors, CheckChain}, rep.Ran)
+	assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckPeopleIdentity, CheckAnchors, CheckChain, CheckNudges}, rep.Ran)
 	assert.True(t, rep.OK())
 
 	dangling := identityEvents(identity.NewClaim("", identity.SourceCLI, "Rivera", identityGhost, false, nil))

@@ -206,7 +206,7 @@ func TestCheckChainFile(t *testing.T) {
 		m["survival_link"] = "journal"
 		rep, err := Run(Options{Ledger: &fakeLedger{chainRaw: chainBytes(t, m)}})
 		require.NoError(t, err)
-		assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckAnchors, CheckChain}, rep.Ran)
+		assert.Equal(t, []string{CheckSchema, CheckPeopleRedirects, CheckAnchors, CheckChain, CheckNudges}, rep.Ran)
 		assert.False(t, rep.OK())
 		assert.Equal(t, 1, rep.Errors())
 	})

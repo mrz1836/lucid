@@ -25,12 +25,17 @@
 //     (error-states.md Ex-11) and its hygiene — a survival_link that names a
 //     link, unique link keys, and no field the schema does not know (a
 //     warning) (engine-module.md §chain.json).
+//   - nudges: every nudge template the config names (workout.followup_template,
+//     weigh_in.template) is readable and parses — no unknown or malformed
+//     placeholder, empty or over-long variant, or empty file (ADR-0017 §1;
+//     error-states.md Nd-5). Templates are never read at config load, so this
+//     is where a template typo surfaces before it can fire.
 //   - links: relative Markdown links across the doc set resolve (a warning-
 //     level hygiene check, never a gate).
 //
 // The grep-style checks (public-boundary, diagnostic, sanctuary, links) run
-// over a repo root; the Ledger checks (schema, people-redirects, anchors, chain) run
-// over a Ledger home through the storage adapter (people-identity only when the
+// over a repo root; the Ledger checks (schema, people-redirects, anchors, chain,
+// nudges) run over a Ledger home through the storage adapter (people-identity only when the
 // identity log exists). Either half may be absent — `lucid validate` runs whatever
 // is present and says what it skipped.
 package validate
@@ -65,6 +70,7 @@ const (
 	CheckPeopleIdentity  = "people-identity"
 	CheckAnchors         = "anchors"
 	CheckChain           = "chain"
+	CheckNudges          = "nudges"
 )
 
 // Finding is one issue the sweep surfaced. Path is repo-relative (grep checks)
@@ -117,7 +123,7 @@ func (r Report) count(s Severity) int {
 // Options selects what the sweep runs against. RepoRoot enables the grep
 // checks (public-boundary, diagnostic, sanctuary, links); an empty RepoRoot
 // skips them. Ledger enables the Ledger checks (schema, people-redirects,
-// anchors, chain); a nil Ledger skips them.
+// anchors, chain, nudges); a nil Ledger skips them.
 // Denylist is the sanctuary subtree list the router enforces
 // (router.SanctuaryDenylist), passed in so validate stays decoupled from the
 // router package.
@@ -186,6 +192,11 @@ type LedgerSource interface {
 	// it can report every rule and walk keys the loader ignores. It backs
 	// [CheckChain].
 	ReadChainRawErr() ([]byte, error)
+	// NudgeTemplates returns the nudge template paths the loaded config names
+	// (workout.followup_template, weigh_in.template), one entry per key, empty
+	// paths included; a config that cannot be loaded yields none (the schema
+	// check reports it). It backs [CheckNudges].
+	NudgeTemplates() ([]NudgeTemplate, error)
 }
 
 // Run executes every enabled check and returns the merged report. It performs
@@ -233,9 +244,10 @@ func Run(opts Options) (Report, error) {
 
 // runLedgerChecks runs the Ledger half of the sweep — schema, people-redirects,
 // people-identity (only when the identity log exists, so a Ledger that never
-// wrote an identity fact validates exactly as it always has), anchors, and
-// chain (always, after anchors; a missing chain.json is clean) — appending
-// each check that ran and its findings to rep.
+// wrote an identity fact validates exactly as it always has), anchors, chain
+// (always, after anchors; a missing chain.json is clean), and nudges (always,
+// after chain; with no template configured it has nothing to check) —
+// appending each check that ran and its findings to rep.
 func runLedgerChecks(rep *Report, src LedgerSource) error {
 	found, err := CheckLedgerSchema(src)
 	if err != nil {
@@ -265,6 +277,9 @@ func runLedgerChecks(rep *Report, src LedgerSource) error {
 
 	rep.Ran = append(rep.Ran, CheckChain)
 	rep.Findings = append(rep.Findings, CheckChainFile(src)...)
+
+	rep.Ran = append(rep.Ran, CheckNudges)
+	rep.Findings = append(rep.Findings, CheckNudgeTemplates(src)...)
 	return nil
 }
 

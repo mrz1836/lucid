@@ -920,7 +920,8 @@ Birthdays this week
     "schema",
     "people-redirects",
     "anchors",
-    "chain"
+    "chain",
+    "nudges"
   ],
   "skipped": [
     "repo checks (no checkout found)"
