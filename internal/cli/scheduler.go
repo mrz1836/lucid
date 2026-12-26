@@ -13,6 +13,7 @@ import (
 
 	"github.com/mrz1836/lucid/internal/companion"
 	"github.com/mrz1836/lucid/internal/config"
+	"github.com/mrz1836/lucid/internal/contactdaily"
 	"github.com/mrz1836/lucid/internal/contactweekly"
 	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/notify"
@@ -21,6 +22,7 @@ import (
 	"github.com/mrz1836/lucid/internal/schedstatus"
 	"github.com/mrz1836/lucid/internal/scheduler"
 	"github.com/mrz1836/lucid/internal/storage"
+	"github.com/mrz1836/lucid/internal/weighin"
 	"github.com/mrz1836/lucid/internal/witnessreport"
 	"github.com/mrz1836/lucid/internal/workout"
 )
@@ -437,7 +439,7 @@ func runScheduler(parent context.Context, stderr io.Writer, dbPath string) error
 	ctx, stop := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if !cfg.Companion.Enabled && !cfg.Workout.Enabled && !cfg.WitnessReport.Enabled && !cfg.ContactWeekly.Enabled {
+	if !anyCompanionClassNode(cfg) {
 		// Engine only: bell + tripwire both deliver to the user, exactly as before.
 		if err := schedrun.Run(ctx, schedrun.Options{Store: store, Notifier: notifier, DBPath: dbPath}); err != nil {
 			_, _ = fmt.Fprintf(stderr, "lucid: scheduler: %s\n", err)
@@ -460,6 +462,16 @@ func runScheduler(parent context.Context, stderr io.Writer, dbPath string) error
 	return nil
 }
 
+// anyCompanionClassNode reports whether lucid.json enables at least one node
+// that runs beside the Engine: the companion, the workout slot (which carries
+// the afternoon follow-up), the weekly witness report, the Monday contact post,
+// the daily contact note, or the weigh-in. With none enabled the daemon takes the
+// engine-only path, exactly as before any of them existed.
+func anyCompanionClassNode(cfg config.Config) bool {
+	return cfg.Companion.Enabled || cfg.Workout.Enabled || cfg.WitnessReport.Enabled ||
+		cfg.ContactWeekly.Enabled || cfg.ContactDaily.Enabled || cfg.WeighIn.Enabled
+}
+
 // runSchedulerWithCompanions runs the Engine and every enabled companion-class
 // node concurrently under one errgroup: the first to fail cancels the rest, so
 // the whole process exits and the supervisor restarts the set. The Engine suppresses
@@ -468,9 +480,10 @@ func runScheduler(parent context.Context, stderr io.Writer, dbPath string) error
 // no-op notifier — the verdict read never sends), the workout slot reads its
 // deterministic recommendation through the router's metrics/observation seams,
 // the weekly witness report reads the same honest metrics projection plus the
-// engine day records for its 7-day window, and the Monday contact post reads
-// the router's due view. All nodes deliver through the same env-injected
-// Discord transport the Engine uses.
+// engine day records for its 7-day window, the Monday contact post and the daily
+// contact note read the router's due view, and the weigh-in reads the Ledger's
+// measurement events. All nodes deliver through the same env-injected Discord
+// transport the Engine uses.
 func runSchedulerWithCompanions(
 	ctx context.Context,
 	store *storage.Adapter,
@@ -503,6 +516,9 @@ func runSchedulerWithCompanions(
 			// a workout.db under the OS config dir) rather than sharing the Engine's
 			// --db file: SQLite is single-writer, so co-locating two flywheel nodes
 			// on one file would contend. The default is separate files per node.
+			// The afternoon follow-up rides in the same node and store: it reads
+			// cfg.Workout's followup_* keys and stays declared-inactive while
+			// followup_time is empty.
 			return workout.Run(gctx, workout.Options{
 				Store:        store,
 				Config:       cfg.Workout,
@@ -547,6 +563,38 @@ func runSchedulerWithCompanions(
 				Config:   cfg.ContactWeekly,
 				Due:      r,
 				Notifier: notifier,
+			})
+		})
+	}
+	if cfg.ContactDaily.Enabled {
+		g.Go(func() error {
+			// The daily contact note keeps its own disposable job DB
+			// (LUCID_CONTACT_DAILY_DB, or a contact-daily.db under the OS config
+			// dir), separate from every other node's file for the same
+			// single-writer reason. It reads the same router due view as the
+			// Monday post, renders the fixed, model-free daily note, and posts
+			// only to the user channel; it never suppresses the Engine.
+			return contactdaily.Run(gctx, contactdaily.Options{
+				Store:    store,
+				Config:   cfg.ContactDaily,
+				Due:      r,
+				Notifier: notifier,
+			})
+		})
+	}
+	if cfg.WeighIn.Enabled {
+		g.Go(func() error {
+			// The weigh-in keeps its own disposable job DB (LUCID_WEIGH_IN_DB, or a
+			// weigh-in.db under the OS config dir) for the same single-writer
+			// reason. It reads the Ledger's measurement events straight from the
+			// store (voids fold before the last reading is chosen), renders its
+			// deterministic template, and posts only to the user channel; it never
+			// suppresses the Engine.
+			return weighin.Run(gctx, weighin.Options{
+				Store:        store,
+				Config:       cfg.WeighIn,
+				Measurements: store,
+				Notifier:     notifier,
 			})
 		})
 	}

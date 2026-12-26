@@ -4,9 +4,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrz1836/lucid/internal/companion"
+	"github.com/mrz1836/lucid/internal/contactdaily"
 	"github.com/mrz1836/lucid/internal/contactweekly"
 	"github.com/mrz1836/lucid/internal/schedrun"
 	"github.com/mrz1836/lucid/internal/schedstatus"
+	"github.com/mrz1836/lucid/internal/weighin"
 	"github.com/mrz1836/lucid/internal/witnessreport"
 	"github.com/mrz1836/lucid/internal/workout"
 )
@@ -30,6 +32,8 @@ const (
 	envWitnessReportDB = "LUCID_WITNESS_REPORT_DB"
 	envWorkoutDB       = "LUCID_WORKOUT_DB"
 	envContactWeeklyDB = "LUCID_CONTACT_WEEKLY_DB"
+	envContactDailyDB  = "LUCID_CONTACT_DAILY_DB"
+	envWeighInDB       = "LUCID_WEIGH_IN_DB"
 )
 
 // newHostProbe builds the best-effort host/supervisor probe for a resolved
@@ -142,9 +146,22 @@ func runSchedulerStatus(cmd *cobra.Command, schedulerDBFlag, companionDBFlag str
 	// cannot answer blanks both (the scan skips a blank path).
 	witnessReportDB := resolvedPathOrBlank(witnessreport.DefaultDBPath)
 	workoutDB := resolvedPathOrBlank(workout.DefaultDBPath)
-	// The contact-weekly store is listed for its path alone: its post is a fixed
-	// template with no model compose, so it has no fallbacks to scan.
+	// The contact-weekly, contact-daily and weigh-in stores are listed for their
+	// paths alone: each sends fixed, model-free text with no model compose, so
+	// none has fallbacks to scan.
 	contactWeeklyDB := resolvedPathOrBlank(contactweekly.DefaultDBPath)
+	contactDailyDB := resolvedPathOrBlank(contactdaily.DefaultDBPath)
+	weighInDB := resolvedPathOrBlank(weighin.DefaultDBPath)
+
+	stores := jobStorePaths(jobStoreSet{
+		scheduler:     schedulerDB,
+		companion:     companionDB,
+		witnessReport: witnessReportDB,
+		workout:       workoutDB,
+		contactWeekly: contactWeeklyDB,
+		contactDaily:  contactDailyDB,
+		weighIn:       weighInDB,
+	})
 
 	// One instant anchors both the compose-fallback scan window and the
 	// classification, so the two can never disagree about "recent".
@@ -157,7 +174,7 @@ func runSchedulerStatus(cmd *cobra.Command, schedulerDBFlag, companionDBFlag str
 		CompanionDB:     companionDB,
 		WorkoutDB:       workoutDB,
 		WitnessReportDB: witnessReportDB,
-		JobStores:       jobStorePaths(schedulerDB, companionDB, witnessReportDB, workoutDB, contactWeeklyDB),
+		JobStores:       stores,
 		Probe:           newHostProbe(schedulerDB),
 		Now:             now,
 	})
@@ -179,31 +196,42 @@ func runSchedulerStatus(cmd *cobra.Command, schedulerDBFlag, companionDBFlag str
 	return nil
 }
 
+// jobStoreSet carries the resolved path of every disposable job store the
+// supervised scheduler writes to. Named fields rather than seven positional
+// strings, so a store can never be printed beside another store's path.
+type jobStoreSet struct {
+	scheduler, companion, witnessReport, workout, contactWeekly, contactDaily, weighIn string
+}
+
 // jobStorePaths lists every disposable job store the supervised scheduler
 // writes to, resolved through each daemon's own DefaultDBPath so a printed path
-// is exactly the file that daemon opens. All five paths are resolved once by the
+// is exactly the file that daemon opens. All seven paths are resolved once by the
 // caller and reused here: the Engine and companion stores are the two this
 // report fully inspects, the witness-report and workout stores are the two
 // read only by the compose-fallback scan — so each printed path is exactly the
-// one that was read — and the contact-weekly store is listed for its path alone.
+// one that was read — and the contact-weekly, contact-daily and weigh-in stores
+// are listed for their paths alone. The workout follow-up lives in the workout
+// store beside the daily slot, so it adds no row.
 //
-// The report names all five because only the Engine store is pinned into the
-// launchd plist (`LUCID_SCHEDULER_DB`); the other four each resolve their own
+// The report names all seven because only the Engine store is pinned into the
+// launchd plist (`LUCID_SCHEDULER_DB`); the other six each resolve their own
 // default under the OS user-config dir. A repair or a backup keyed on the
-// pinned path alone therefore reads as complete while covering a fifth of the
+// pinned path alone therefore reads as complete while covering a seventh of the
 // surface — the asymmetry is invisible from any single path and costs real time
 // to rediscover from a crash loop.
 //
 // A resolver that cannot answer blanks its own row (rendered as a dash) instead
 // of failing the command: `status` is what you run when things are already
 // broken, so it must not become the next broken thing.
-func jobStorePaths(schedulerDB, companionDB, witnessReportDB, workoutDB, contactWeeklyDB string) []schedstatus.JobStorePath {
+func jobStorePaths(s jobStoreSet) []schedstatus.JobStorePath {
 	return []schedstatus.JobStorePath{
-		{Name: "engine", Path: schedulerDB, Env: envSchedulerDB},
-		{Name: "companion", Path: companionDB, Env: envCompanionDB},
-		{Name: "witness-report", Path: witnessReportDB, Env: envWitnessReportDB},
-		{Name: "workout", Path: workoutDB, Env: envWorkoutDB},
-		{Name: "contact-weekly", Path: contactWeeklyDB, Env: envContactWeeklyDB},
+		{Name: "engine", Path: s.scheduler, Env: envSchedulerDB},
+		{Name: "companion", Path: s.companion, Env: envCompanionDB},
+		{Name: "witness-report", Path: s.witnessReport, Env: envWitnessReportDB},
+		{Name: "workout", Path: s.workout, Env: envWorkoutDB},
+		{Name: "contact-weekly", Path: s.contactWeekly, Env: envContactWeeklyDB},
+		{Name: "contact-daily", Path: s.contactDaily, Env: envContactDailyDB},
+		{Name: "weigh-in", Path: s.weighIn, Env: envWeighInDB},
 	}
 }
 

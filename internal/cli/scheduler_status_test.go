@@ -123,6 +123,8 @@ func seedScheduler(t *testing.T, companionEnabled bool, promptBody string) (home
 	t.Setenv("LUCID_WITNESS_REPORT_DB", filepath.Join(t.TempDir(), "witness-report.db"))
 	t.Setenv("LUCID_WORKOUT_DB", filepath.Join(t.TempDir(), "workout.db"))
 	t.Setenv("LUCID_CONTACT_WEEKLY_DB", filepath.Join(t.TempDir(), "contact-weekly.db"))
+	t.Setenv("LUCID_CONTACT_DAILY_DB", filepath.Join(t.TempDir(), "contact-daily.db"))
+	t.Setenv("LUCID_WEIGH_IN_DB", filepath.Join(t.TempDir(), "weigh-in.db"))
 	return home, schedulerDB, companionDB
 }
 
@@ -317,13 +319,15 @@ func TestSchedulerStatus_CompanionDisabled_Warn(t *testing.T) {
 // hard error (exit 2) (AC-6).
 func TestSchedulerStatus_NeverRun_Error_NoPanic(t *testing.T) {
 	isolatedHome(t)
-	// Point all five DB overrides at nonexistent temp paths so the never-run
+	// Point all seven DB overrides at nonexistent temp paths so the never-run
 	// command never resolves the real OS user-config dir.
 	t.Setenv("LUCID_SCHEDULER_DB", filepath.Join(t.TempDir(), "never.db"))
 	t.Setenv("LUCID_COMPANION_DB", filepath.Join(t.TempDir(), "never.db"))
 	t.Setenv("LUCID_WITNESS_REPORT_DB", filepath.Join(t.TempDir(), "never.db"))
 	t.Setenv("LUCID_WORKOUT_DB", filepath.Join(t.TempDir(), "never.db"))
 	t.Setenv("LUCID_CONTACT_WEEKLY_DB", filepath.Join(t.TempDir(), "never.db"))
+	t.Setenv("LUCID_CONTACT_DAILY_DB", filepath.Join(t.TempDir(), "never.db"))
+	t.Setenv("LUCID_WEIGH_IN_DB", filepath.Join(t.TempDir(), "never.db"))
 	withClock(t, statusMorning())
 	withHostProbe(t, unknownHost()...)
 
@@ -360,38 +364,43 @@ func TestSchedulerStatus_JSON_HasVerdictAndShape(t *testing.T) {
 	require.NotEmpty(t, v.Checks, "the flat check list is present in the JSON document")
 }
 
-// TestSchedulerStatus_NamesEveryJobStore proves the report names all five
+// TestSchedulerStatus_NamesEveryJobStore proves the report names all seven
 // disposable job stores — in text and in `--json` — resolved through each
 // daemon's own DefaultDBPath, so the printed path is the file that daemon
 // actually opens.
 //
 // It matters because only the Engine store is pinned into the launchd plist:
-// the companion, witness-report, workout, and contact-weekly stores each
-// resolve their own default under the OS user-config dir. Nothing about the
-// pinned path reveals the other four exist, so a schema repair or a backup
-// keyed on it alone reads as complete while covering a fifth of the surface.
+// the companion, witness-report, workout, contact-weekly, contact-daily and
+// weigh-in stores each resolve their own default under the OS user-config dir.
+// Nothing about the pinned path reveals the other six exist, so a schema repair
+// or a backup keyed on it alone reads as complete while covering a seventh of
+// the surface.
 func TestSchedulerStatus_NamesEveryJobStore(t *testing.T) {
 	home, schedulerDB, companionDB := seedScheduler(t, true, "PROMPT BODY")
 	seedHealthyDBs(t, home, schedulerDB, companionDB)
 	withClock(t, statusMorning())
 	withHostProbe(t, unknownHost()...)
 
-	// Pin the two stores read only by the compose-fallback scan, and the
-	// contact-weekly store listed for its path alone, to fresh paths so the
-	// assertion is about wiring rather than about this host's user-config dir.
+	// Pin the two stores read only by the compose-fallback scan, and the three
+	// stores listed for their paths alone, to fresh paths so the assertion is
+	// about wiring rather than about this host's user-config dir.
 	witnessDB := filepath.Join(t.TempDir(), "witness-report.db")
 	workoutDB := filepath.Join(t.TempDir(), "workout.db")
 	contactDB := filepath.Join(t.TempDir(), "contact-weekly.db")
+	dailyDB := filepath.Join(t.TempDir(), "contact-daily.db")
+	weighInDB := filepath.Join(t.TempDir(), "weigh-in.db")
 	t.Setenv("LUCID_WITNESS_REPORT_DB", witnessDB)
 	t.Setenv("LUCID_WORKOUT_DB", workoutDB)
 	t.Setenv("LUCID_CONTACT_WEEKLY_DB", contactDB)
+	t.Setenv("LUCID_CONTACT_DAILY_DB", dailyDB)
+	t.Setenv("LUCID_WEIGH_IN_DB", weighInDB)
 
 	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status")
 	require.NoError(t, err, "naming the stores never changes the verdict")
 	for _, want := range []string{
-		"Job stores (5;", schedulerDB, companionDB, witnessDB, workoutDB, contactDB,
+		"Job stores (7;", schedulerDB, companionDB, witnessDB, workoutDB, contactDB, dailyDB, weighInDB,
 		"LUCID_SCHEDULER_DB", "LUCID_COMPANION_DB", "LUCID_WITNESS_REPORT_DB", "LUCID_WORKOUT_DB",
-		"LUCID_CONTACT_WEEKLY_DB",
+		"LUCID_CONTACT_WEEKLY_DB", "LUCID_CONTACT_DAILY_DB", "LUCID_WEIGH_IN_DB",
 	} {
 		assert.Contains(t, out, want, "text report omits %q", want)
 	}
@@ -409,7 +418,7 @@ func TestSchedulerStatus_NamesEveryJobStore(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &doc))
 	assert.Equal(t, "ok", doc.Verdict, "the job-store block classifies nothing")
-	require.Len(t, doc.JobStores, 5)
+	require.Len(t, doc.JobStores, 7)
 
 	got := map[string]string{}
 	for _, s := range doc.JobStores {
@@ -422,7 +431,56 @@ func TestSchedulerStatus_NamesEveryJobStore(t *testing.T) {
 		"witness-report": "LUCID_WITNESS_REPORT_DB",
 		"workout":        "LUCID_WORKOUT_DB",
 		"contact-weekly": "LUCID_CONTACT_WEEKLY_DB",
+		"contact-daily":  "LUCID_CONTACT_DAILY_DB",
+		"weigh-in":       "LUCID_WEIGH_IN_DB",
 	}, got)
+}
+
+// TestSchedulerStatus_ListsNudgeJobStores pins the two job stores the nudge
+// nodes add: the daily contact note's and the weigh-in's rows sit last, in that
+// order, each beside the environment variable that relocates it and resolved
+// through the node's own DefaultDBPath — so the printed path is the file the
+// node opens. The workout follow-up shares the workout store and adds no row.
+func TestSchedulerStatus_ListsNudgeJobStores(t *testing.T) {
+	home, schedulerDB, companionDB := seedScheduler(t, true, "PROMPT BODY")
+	seedHealthyDBs(t, home, schedulerDB, companionDB)
+	withClock(t, statusMorning())
+	withHostProbe(t, unknownHost()...)
+
+	dailyDB := filepath.Join(t.TempDir(), "contact-daily.db")
+	weighInDB := filepath.Join(t.TempDir(), "weigh-in.db")
+	t.Setenv("LUCID_CONTACT_DAILY_DB", dailyDB)
+	t.Setenv("LUCID_WEIGH_IN_DB", weighInDB)
+
+	jsonOut, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status", "--json")
+	require.NoError(t, err, "listing the nudge stores never changes the verdict")
+
+	var doc struct {
+		JobStores []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Env  string `json:"env"`
+		} `json:"job_stores"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &doc))
+	require.Len(t, doc.JobStores, 7)
+	names := make([]string, 0, len(doc.JobStores))
+	for _, s := range doc.JobStores {
+		names = append(names, s.Name)
+	}
+	assert.Equal(t, []string{
+		"engine", "companion", "witness-report", "workout", "contact-weekly", "contact-daily", "weigh-in",
+	}, names, "the nudge stores follow the five existing rows, in order")
+	assert.Equal(t, dailyDB, doc.JobStores[5].Path)
+	assert.Equal(t, "LUCID_CONTACT_DAILY_DB", doc.JobStores[5].Env)
+	assert.Equal(t, weighInDB, doc.JobStores[6].Path)
+	assert.Equal(t, "LUCID_WEIGH_IN_DB", doc.JobStores[6].Env)
+
+	out, _, err := runRoot(t, BuildInfo{Version: "dev"}, "scheduler", "status")
+	require.NoError(t, err)
+	for _, want := range []string{"contact-daily", dailyDB, "LUCID_CONTACT_DAILY_DB", "weigh-in", weighInDB, "LUCID_WEIGH_IN_DB"} {
+		assert.Contains(t, out, want, "text report omits %q", want)
+	}
 }
 
 // TestSchedulerStatus_ExitCodeIdenticalTextAndJSON proves the 3-tier exit code is
