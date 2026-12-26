@@ -78,6 +78,10 @@ var (
 	errNoStore    = errors.New("workout: store is required")
 	errNoNotifier = errors.New("workout: notifier is required")
 	errNoMetrics  = errors.New("workout: metrics reader is required")
+
+	// errNoObservations is the follow-up's refusal to decide without its
+	// observation reader: the skip rule must read before it nudges.
+	errNoObservations = errors.New("observations reader is required")
 )
 
 // MessageComposer composes the day's workout message. *Composer satisfies it;
@@ -323,10 +327,13 @@ func (r *Runner) logger() *slog.Logger {
 // Options configures a workout daemon run. Store, Notifier, and Metrics are
 // required; DBPath and Clock default when zero (the disposable job DB outside
 // ~/.lucid, and the real clock). Config selects the slot time + the operator's
-// opaque program/prompt files, Provider selects the compose backend, and
-// Observations/Injuries are the bounded enrichment readers (a nil reader leaves
-// the recommendation on its plain-calendar path rather than failing it). Build
-// overrides the provider builder for tests.
+// opaque program/prompt files and the afternoon follow-up's keys, Provider
+// selects the card's compose backend, and Observations/Injuries are the bounded
+// enrichment readers (a nil reader leaves the recommendation on its
+// plain-calendar path rather than failing it). Observations is also the
+// follow-up's skip-rule read, which a nil reader fails loudly — it never nudges
+// without checking. Build overrides the card's provider builder for tests; the
+// follow-up never builds a provider.
 type Options struct {
 	Store        *storage.Adapter
 	Config       config.WorkoutConfig
@@ -365,9 +372,11 @@ func (w dailyWorker) Work(ctx context.Context, job *flywheel.Job[workoutArgs]) (
 	return w.r.reportFallback(ctx, loggerOf(job), out, now), nil
 }
 
-// Run opens the disposable job DB, migrates it, registers the daily worker,
-// reconciles the daily periodic from the configured slot time, and runs the
-// flywheel node until ctx is canceled (SIGINT/SIGTERM upstream). It returns nil
+// Run opens the disposable job DB, migrates it, registers the daily and
+// follow-up workers, reconciles the daily periodic from the configured slot time
+// and the follow-up periodic from its keys (active when on, the inactive
+// sentinel when off), and runs the flywheel node until ctx is canceled
+// (SIGINT/SIGTERM upstream). It returns nil
 // on a clean drain. It runs beside the Engine and the companion in the same
 // process (config-gated), so it is up whenever the scheduler is and the feature
 // is enabled.
@@ -389,16 +398,8 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 
-	deps := Deps{
-		Workout:      o.Config,
-		Provider:     o.Provider,
-		Metrics:      o.Metrics,
-		Observations: o.Observations,
-		Injuries:     o.Injuries,
-		Build:        o.Build,
-	}
-	runner := NewRunner(deps, o.Notifier, o.Store)
-	reg := buildRegistry(runner, clk)
+	daily, followup := runnersFor(o)
+	reg := buildRegistry(daily, followup, clk)
 
 	return flynode.Boot(ctx, flynode.BootConfig{
 		Pkg:      "workout",
@@ -408,15 +409,38 @@ func Run(ctx context.Context, o Options) error {
 		Store:    o.Store,
 		Registry: reg,
 		Reconcile: func(ctx context.Context, db flywheel.Executor) error {
-			return upsertPeriodic(ctx, db, o.Config.SlotTime)
+			if err := upsertPeriodic(ctx, db, o.Config.SlotTime); err != nil {
+				return err
+			}
+			return upsertFollowupPeriodic(ctx, db, o.Config)
 		},
 	})
 }
 
-// buildRegistry registers the daily worker over one runner.
-func buildRegistry(r *Runner, clk clock.Clock) *flywheel.Registry {
+// runnersFor builds the node's two runners from one Options: the daily card's
+// [Runner] over the compose dependencies (the only path that may build a
+// provider), and the afternoon follow-up's [FollowupRunner], which takes only
+// the observation reader, the notifier, the store and the config — never the
+// provider config or its builder, so the follow-up cannot reach a model.
+func runnersFor(o Options) (*Runner, *FollowupRunner) {
+	deps := Deps{
+		Workout:      o.Config,
+		Provider:     o.Provider,
+		Metrics:      o.Metrics,
+		Observations: o.Observations,
+		Injuries:     o.Injuries,
+		Build:        o.Build,
+	}
+	return NewRunner(deps, o.Notifier, o.Store), NewFollowupRunner(o.Observations, o.Notifier, o.Store, o.Config)
+}
+
+// buildRegistry registers the node's two workers: the daily card over its
+// runner and the afternoon follow-up over its own. Both are always registered;
+// whether the follow-up's periodic is active is the reconcile's concern.
+func buildRegistry(r *Runner, f *FollowupRunner, clk clock.Clock) *flywheel.Registry {
 	reg := flywheel.NewRegistry()
 	flywheel.Register(reg, dailyWorker{r: r, clock: clk})
+	flywheel.Register(reg, followupWorker{r: f, clock: clk})
 	return reg
 }
 

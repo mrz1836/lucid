@@ -230,16 +230,18 @@ func TestSchedulerRun_WorkoutEnabled_StartsSlotNode(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runScheduler(ctx, &stderr, dbPath) }()
 
-	// The workout node reconciles its single daily periodic into its own job DB —
-	// proof the config gate started it beside the engine. Both nodes must be up
-	// before the cancel: the two start concurrently, and the workout node reaches
-	// its (single, smaller) store first often enough that canceling on its
-	// periodic alone would routinely interrupt the engine mid-startup and surface a
-	// context-canceled error where this test asserts a clean drain.
+	// The workout node reconciles its two periodics — the daily slot and the
+	// afternoon follow-up (declared inactive while followup_time is unset) — into
+	// its own job DB: proof the config gate started it beside the engine. Both
+	// nodes must be up before the cancel: the two start concurrently, and the
+	// workout node reaches its (smaller) store first often enough that canceling
+	// on its periodics alone would routinely interrupt the engine mid-startup and
+	// surface a context-canceled error where this test asserts a clean drain.
 	require.Eventually(t, func() bool {
-		return len(slugsIn(workoutDB)) == 1 && len(slugsIn(dbPath)) == 3
+		return len(slugsIn(workoutDB)) == 2 && len(slugsIn(dbPath)) == 3
 	}, 15*time.Second, 25*time.Millisecond, "the daemon starts the workout slot node beside the engine")
-	assert.Equal(t, []string{"lucid-workout-daily"}, slugsIn(workoutDB), "the slot node reconciles its own daily periodic")
+	assert.Equal(t, []string{"lucid-workout-daily", "lucid-workout-followup"}, slugsIn(workoutDB),
+		"the slot node reconciles its daily periodic and the follow-up's")
 
 	cancel()
 	select {
@@ -323,7 +325,7 @@ func TestSchedulerRun_ContactWeeklyDisabled_NoNode(t *testing.T) {
 	go func() { done <- runScheduler(ctx, &stderr, dbPath) }()
 
 	require.Eventually(t, func() bool {
-		return len(slugsIn(workoutDB)) == 1 && len(slugsIn(dbPath)) == 3
+		return len(slugsIn(workoutDB)) == 2 && len(slugsIn(dbPath)) == 3
 	}, 15*time.Second, 25*time.Millisecond, "the engine and the workout node start")
 	_, statErr := os.Stat(contactDB)
 	assert.True(t, os.IsNotExist(statErr), "with contact_weekly off its job DB is never created")

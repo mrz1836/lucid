@@ -13,17 +13,18 @@
 // build a valid cron everywhere.
 //
 // It is pure: no filesystem, no model, no obligation, and it never reads the
-// clock — [Mark.At] resolves a mark against a caller-supplied instant. It
-// depends only on fmt, strconv, strings, and time (the last solely for the
-// calendar arithmetic in [Mark.At]). Callers keep their own public wrappers,
+// clock — [Mark.At] and [MostRecent] resolve a mark against a caller-supplied
+// instant. It depends only on fmt, slices, strconv, strings, and time (the last
+// solely for the calendar arithmetic in [Mark.At] and [MostRecent]). Callers keep their own public wrappers,
 // return shapes, and error wording (mirroring internal/keyderive); this package
 // owns only the one parsing rule and the renderings derived from it —
-// [Mark.String], [Mark.Minutes], [Mark.Cron], [Mark.At], and the
-// minutes-first [CronOfMinutes].
+// [Mark.String], [Mark.Minutes], [Mark.Cron], [Mark.At], the weekday-aware
+// [MostRecent], and the minutes-first [CronOfMinutes].
 package clockmark
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +95,44 @@ func (m Mark) Cron() string { return CronOfMinutes(m.Minutes()) }
 // identical instant everywhere.
 func (m Mark) At(now time.Time) time.Time {
 	return time.Date(now.Year(), now.Month(), now.Day(), m.hour, m.minute, 0, 0, now.Location())
+}
+
+// MostRecent returns the latest occurrence of the mark at or before now: the
+// mark on now's calendar date when that instant is not after now and the date's
+// weekday is allowed, otherwise the same walk one calendar day back, then two,
+// up to a week. The result is in now's location, built from calendar dates (not
+// a fixed 24-hour step), so a daylight-saving change between now and the
+// occurrence never shifts its wall-clock time.
+//
+// weekdays lists the allowed days as cron weekdays (0=Sunday … 6=Saturday);
+// empty means every day. Values outside 0–6 are ignored, and a list holding no
+// valid day reads as every day, so the walk always lands within a week. It is
+// the occurrence resolver of the scheduled nudges (ADR-0017): a fire's cut-off,
+// receipt date and skip rule all key off the occurrence it returns, so a
+// catch-up or manual fire on a day outside weekdays resolves to the last
+// allowed day's mark rather than to a "today" that was never scheduled.
+func MostRecent(now time.Time, m Mark, weekdays []int) time.Time {
+	allowed := validWeekdays(weekdays)
+	y, mo, d := now.Date()
+	// Terminates within eight steps: the first day skips at most once (its mark
+	// is after now), and the next seven calendar days cover every weekday.
+	for back := 0; ; back++ {
+		at := time.Date(y, mo, d-back, m.hour, m.minute, 0, 0, now.Location())
+		if !at.After(now) && (len(allowed) == 0 || slices.Contains(allowed, int(at.Weekday()))) {
+			return at
+		}
+	}
+}
+
+// validWeekdays keeps the cron weekdays in 0–6, dropping every other value.
+func validWeekdays(weekdays []int) []int {
+	out := make([]int, 0, len(weekdays))
+	for _, w := range weekdays {
+		if w >= 0 && w <= 6 {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // CronOfMinutes renders minutes since local midnight (0–1439) as a daily
