@@ -1863,8 +1863,9 @@ nothing, writes no receipt and never reads the channel. `--deliver` posts
 through the scheduled path — the same window, the same read-back-verified
 per-day receipt (`contacts/daily_receipt.json`), the same alerts — so a second
 `--deliver` the same day is skipped `already-delivered`; use it only in place of
-a day's scheduled note. `--dry-run` and `--deliver` are mutually exclusive. With
-`contact_daily.enabled` false it warns on stderr that the scheduler will not
+a day's scheduled note; it prints the posted note, then
+`(delivered — message <id>)`. `--dry-run` and `--deliver` are mutually exclusive.
+With `contact_daily.enabled` false it warns on stderr that the scheduler will not
 send the note.
 
 Under `--json` it emits one object, in both modes:
@@ -4441,9 +4442,11 @@ and sends nothing, writes no receipt and never reads the channel. `--deliver`
 posts through the scheduled path — the same window, the same read-back-verified
 receipt (`engine/companion/receipt_workout_followup.json`), the same alerts — so
 a second `--deliver` the same day is skipped `already-delivered`; use it only in
-place of a day's scheduled send. `--dry-run` and `--deliver` are mutually
-exclusive. With `followup_time` empty it warns on stderr that the scheduler will
-not send the follow-up.
+place of a day's scheduled send; it prints the posted text, then
+`(delivered — message <id>)`. `--dry-run` and `--deliver` are mutually
+exclusive. With `workout.enabled` false or `followup_time` empty it warns on
+stderr that the scheduler will not send the follow-up, then still previews it,
+taking the current minute as the mark.
 
 Under `--json` it emits one object, in both modes:
 
@@ -4548,7 +4551,8 @@ and sends nothing, writes no receipt and never reads the channel. `--deliver`
 posts through the scheduled path — the same window, the same read-back-verified
 receipt (`engine/companion/receipt_weigh_in.json`), the same alerts — so a second
 `--deliver` for the same weigh-in is skipped `already-delivered`; use it only in
-place of a scheduled weigh-in. `--dry-run` and `--deliver` are mutually
+place of a scheduled weigh-in; it prints the posted text, then
+`(delivered — message <id>)`. `--dry-run` and `--deliver` are mutually
 exclusive. With `weigh_in.enabled` false it warns on stderr that the scheduler
 will not send the weigh-in.
 
