@@ -176,7 +176,7 @@ everything under a user-owned Ledger at `~/.lucid/`.
 > layout may still change before 1.0. The whole command surface below runs
 > today — the deterministic daily loop (capture, close-out, observations, the
 > day view, exports) needs no model and no network, while the autonomous sends
-> (bell, companion, witness report, workout slot) need a delivery channel and
+> (bell, companion, witness report, workout slot, the one-way nudges) need a delivery channel and
 > the reflective verbs need an LLM provider configured. PRs are welcome.
 
 <br/>
@@ -324,7 +324,7 @@ error or breached gate, `2` usage / flag-parse error. Usage errors print on stde
 | `reframe add <catch> <flip>`<br>`reframe list` · `reframe surface` | `--day` (on `add`) `--json` (on `list`/`surface`) | Keep and rotate your self-talk reframes — a *catch → flip* pair. Append-only; `surface` shows one per logical day, least-recently-surfaced (idempotent within the day). |
 | `focus add <text>`<br>`focus list` · `focus surface` · `focus retire <id>` | `--success` `--day` (on `add`) `--all` `--json` (on `list`) | Keep and rotate your daily focus work-ons — a thing to work on, with an optional success criterion. Append-only; `surface` shows one active item per logical day, least-recently-surfaced (idempotent within the day); `retire` deactivates without deleting (audit view via `list --all`). |
 | `rep add <text>`<br>`rep list` · `rep surface` · `rep retire <id>` | `--solo` `--solo-file` `--level` `--body-file` `--day` (on `add`) `--all` `--json` (on `list`) | Keep and rotate your daily practice reps — one concrete thing to try, with an optional solo variant that works with nobody around and an optional level (your own label for the step size, never a grade). Append-only; `surface` shows one active rep per logical day **with its solo variant**, least-recently-surfaced (idempotent within the day, never level-aware); `retire` deactivates without deleting (audit view via `list --all`). Never asks whether a rep was done, never counts a streak. |
-| `contact <subject>`<br>`contact every\|pause\|resume\|retire\|snooze <subject>` · `contact void <id>` · `contact due [--wrap] [--all]` | `--via` `--note` `--note-file` `--day` (on the capture) `--wrap` `--all` (on `due`) `--json` | Stay in touch within a time frame you choose. `every <subject> 4w` gives a person a check-in cadence (`Nd` or `Nw`); `contact <subject>` logs that you were in touch — either direction counts, no content needed — and returns a `contact_…` receipt; `snooze` skips one week; `void` corrects a contact or snooze. `due` lists who is due this week, who is still open from before, and who is coming up, plus the week's birthdays; `--wrap` is the Sunday view, and `--all` brings dormant people back in. A reminder for you only — Lucid never contacts anyone. Append-only, no streaks or scores; an optional, config-gated Monday post sends the same lists to your own channel. |
+| `contact <subject>`<br>`contact every\|pause\|resume\|retire\|snooze <subject>` · `contact void <id>` · `contact due [--wrap] [--all]` | `--via` `--note` `--note-file` `--day` (on the capture) `--wrap` `--all` (on `due`) `--json` | Stay in touch within a time frame you choose. `every <subject> 4w` gives a person a check-in cadence (`Nd` or `Nw`); `contact <subject>` logs that you were in touch — either direction counts, no content needed — and returns a `contact_…` receipt; `snooze` skips one week; `void` corrects a contact or snooze. `due` lists who is due this week, who is still open from before, and who is coming up, plus the week's birthdays; `--wrap` is the Sunday view, and `--all` brings dormant people back in. A reminder for you only — Lucid never contacts anyone. Append-only, no streaks or scores; an optional, config-gated Monday post and daily note send the same lists to your own channel. |
 | `gratitude add <thing>`<br>`gratitude list` · `gratitude merge <src> <dst>` · `gratitude import <thing>` · `gratitude reconcile` · `gratitude thank <id>` | `--into` `--new` `--person` `--day` `--body-file` (on `add`) `--count` `--first` `--last` (on `add`/`import`) `--apply` (on `reconcile`) `--person` `--day` (on `thank`) `--json` | Keep a running gratitude tally — the count of things you return to gratitude for. Append-only registry; `add` matches tonight's wording to an existing entry in up to three tiers — canonical key, a deterministic word match, then an optional, opt-in by-meaning model judge — and bumps a clear match automatically, creates a new entry for a new thing, or suggests when it's unsure (non-interactive callers resolve with `--into <id>` or `--new`); with no model it runs on the deterministic tiers alone. `merge` folds a duplicate, `reconcile` proposes folds (dry-run unless `--apply`), `import` seeds an existing count with explicit first/last, and `thank` links a person and privately notes you told them — tally-neutral, with only a gentle, never-counted reminder in `list`. Every write returns a receipt id; the verbatim nightly gratitude stays a separate `lucid log`. |
 | `retro park <item>`<br>`retro list` · `retro show <R-NNN>` · `retro resolve <R-NNN>` · `retro defer <R-NNN>` | `--source` `--day` (on `park`) `--all` `--resolved` `--json` (on `list`) | Keep the retro parking lot — the `R-NNN` queue of things parked to revisit at the weekly Retro or a Gate. Append-only; `park` mints the next global `R-NNN` and returns it plus a per-write receipt (the id an agent echoes back), `list` defaults to open **and** deferred (`--all` adds resolved), `resolve` records what you did **without deleting** (the audit trail), and `defer` sets a first-class `deferred` status that stays in the walk. |
 | `wheel add`<br>`wheel show` · `wheel list` | `--health` `--romance` `--friends` `--career` `--finances` `--growth` `--fun` `--environment` `--contribution` `--note` `--suggested` `--vision-reviewed` `--vision-reflection` `--vision-reflection-file` `--month` `--input` (on `add`) `--month` (on `show`) `--json` | Keep a monthly Wheel of Life — your own 1–10 rating of nine life pillars, read back as a month-over-month trend. Append-only registry, one file per month; `add` requires all nine ratings and never defaults or infers one (pillar set 2 split the old relationships pillar into romance/partner and friends & family; older months read as recorded), and a second `add` for the same month appends a snapshot that wins on read. An optional per-pillar `suggested` calibration value is stored separately — never the score, never in the trend. `show` renders each pillar's rating, signed delta vs the prior month, and a sparkline, with lowest and biggest-drop callouts (no tables, no balance score); `list` shows the months. Deterministic, no model. |
@@ -367,6 +367,9 @@ error or breached gate, `2` usage / flag-parse error. Usage errors print on stde
 | `witness report` | `--deliver` `--dry-run` | Compose the weekly witness report now. Dry-run unless `--deliver`. |
 | `workout` | — | Compose today's training recommendation — a deterministic core decides, the model only phrases it. |
 | `workout fire` | `--deliver` `--dry-run` | Compose the daily workout message now. Dry-run unless `--deliver`. |
+| `workout followup` | `--deliver` `--dry-run` | Show what the afternoon workout follow-up would do now — a model-free check on whether today's workout happened, skipped when one is already logged (`workout.followup_time`). Dry-run unless `--deliver`. |
+| `contact daily` | `--deliver` `--dry-run` | Show today's daily contact note — today's birthdays, then who is still open and who is due this week, as fixed, model-free copy (`contact_daily`). Dry-run unless `--deliver`. |
+| `weigh-in fire` | `--deliver` `--dry-run` | Show what the weekly weigh-in would say now — a model-free template with your last `weight` reading, voided readings folded out (`weigh_in`). Dry-run unless `--deliver`. |
 | `workout log [drop…]` | `--type` `--duration` `--rpe` `--parts` `--movements` `--soreness` `--pain` `--notes` `--notes-file` `--anchor` `--anchor-item` `--text` + `log`'s capture flags | Log a completed workout — structured flags, or a spoken drop via `--text`. |
 | `workout amend <obs_id>` | `--rpe` `--duration` `--type` `--movements` `--parts` `--notes` `--notes-file` `--day` `--json` | Correct or fill in a logged session after the fact (add the RPE, fix the duration, re-date it) without re-logging. Appends one **append-only** correction carrying only the changed fields — the original line is never rewritten; list flags replace; any id in the chain resolves to its session; anchors and soreness/pain aren't amendable. Corrections fold on every read surface (recovery, trend, `workout --json`). |
 | `storm <clause-label\|unwritten\|end>` | `--day` | Declare, renew, or end a storm (a grace window). |
@@ -399,7 +402,7 @@ error or breached gate, `2` usage / flag-parse error. Usage errors print on stde
 | `LUCID_NO_UPDATE_CHECK` | Silence the passive "a new version is available" notice (`1`/`true`); the shared `NO_UPDATE_CHECK` and `CI` also disable it. |
 | `LUCID_HARNESS_TOKEN` | The chat-bot token `scheduler run` posts with. Injected at spawn — vaulted in `hush`, never committed. |
 | `LUCID_USER_CHANNEL_ID` · `LUCID_WITNESS_CHANNEL_ID` | Real channel IDs the logical `user` and `witness` sends resolve to. Injected, never committed. |
-| `LUCID_SCHEDULER_DB` · `LUCID_COMPANION_DB` · `LUCID_WITNESS_REPORT_DB` · `LUCID_WORKOUT_DB` · `LUCID_CONTACT_WEEKLY_DB` | Override a disposable job-store path. All default **outside** `~/.lucid/` — machinery, never the record. |
+| `LUCID_SCHEDULER_DB` · `LUCID_COMPANION_DB` · `LUCID_WITNESS_REPORT_DB` · `LUCID_WORKOUT_DB` · `LUCID_CONTACT_WEEKLY_DB` · `LUCID_CONTACT_DAILY_DB` · `LUCID_WEIGH_IN_DB` | Override a disposable job-store path. All default **outside** `~/.lucid/` — machinery, never the record. |
 | `LUCID_SOURCE` · `LUCID_HARNESS` · `LUCID_CHANNEL` · `LUCID_THREAD` · `LUCID_AGENT` · `LUCID_MODEL` | Default capture provenance so a relaying harness attributes an entry without repeating flags. Resolution is flag > env > default; each capture verb reads the ones it exposes as flags. |
 
 Full synopsis, examples, and error behavior for every command live in
@@ -407,7 +410,8 @@ Full synopsis, examples, and error behavior for every command live in
 their own guides ([companion](docs/usage/companion.md),
 [witness report](docs/usage/witness-report.md),
 [workout](docs/usage/workout.md),
-[contact check-ins](docs/usage/contact.md)).
+[contact check-ins](docs/usage/contact.md),
+[weigh-in](docs/usage/weigh-in.md)).
 
 > 💬 **Chat-driven, optionally.** `lucid serve` speaks a stdin/JSON protocol so a
 > chat client can drive the interactive close-out. Three provider-backed Mirror
@@ -469,8 +473,9 @@ Lucid is two subsystems over one substrate, with a hard boundary between them:
   (did you show up?), never to content.
 - No autonomous messages beyond the pre-committed Engine templates (bell, nudge,
   witness escalation) and the opt-in, config-gated sends (the daily companion,
-  the weekly witness report, and the workout slot), and no outbound fetch beyond
-  opted-in, outbound-minimal enrichers.
+  the weekly witness report, the workout slot, the Monday contact post, and the
+  model-free one-way nudges — a workout follow-up, a daily contact note and a
+  weigh-in), and no outbound fetch beyond opted-in, outbound-minimal enrichers.
 - No diagnosis. The voice is a trusted advisor — warm, honest, humble about
   certainty — offering hypotheses, never verdicts.
 
@@ -510,8 +515,9 @@ govern both halves, is in [`docs/architecture.md`](docs/architecture.md).
 | [`docs/usage/natural-language.md`](docs/usage/natural-language.md) | The voice-first layer: talk in plain language and let a harness map it onto the exact documented command. The CLI stays the contract. |
 | [`docs/usage/weekly-reflection.md`](docs/usage/weekly-reflection.md) | `lucid reflect week` — the read-only weekly deep-dive, the window it resolves, and the resonance gate behind `week apply`. |
 | [`docs/usage/life-archive.md`](docs/usage/life-archive.md) | Excavating the past: the injury/body-history track and the story track, kept separate so a session opens exactly one. |
-| [`docs/usage/companion.md`](docs/usage/companion.md) · [`witness-report.md`](docs/usage/witness-report.md) · [`workout.md`](docs/usage/workout.md) | The three config-gated, off-by-default sends: the daily companion, the friend-facing weekly report, and the training loop. |
-| [`docs/usage/contact.md`](docs/usage/contact.md) · [ADR-0014](docs/adr/0014-contact-check-ins.md) | Staying in touch: per-person check-in cadences, one-line contact capture, the who's-due view and the Sunday wrap, birthdays, and the optional Monday post — a reminder for you only, never a message to anyone else. |
+| [`docs/usage/companion.md`](docs/usage/companion.md) · [`witness-report.md`](docs/usage/witness-report.md) · [`workout.md`](docs/usage/workout.md) | The three config-gated, off-by-default sends: the daily companion, the friend-facing weekly report, and the training loop (with its optional model-free afternoon follow-up). |
+| [`docs/usage/contact.md`](docs/usage/contact.md) · [ADR-0014](docs/adr/0014-contact-check-ins.md) | Staying in touch: per-person check-in cadences, one-line contact capture, the who's-due view and the Sunday wrap, birthdays, and the optional Monday post and daily note — a reminder for you only, never a message to anyone else. |
+| [`docs/usage/weigh-in.md`](docs/usage/weigh-in.md) · [ADR-0017](docs/adr/0017-scheduled-nudges.md) | The optional weekly weigh-in: a model-free prompt to step on the scale that shows your last `weight` reading (voids folded out) — the `weigh_in` block, the template and its placeholders, and `lucid weigh-in fire`. ADR-0017 records all three scheduled one-way nudges. |
 | [`docs/usage/harness-setup.md`](docs/usage/harness-setup.md) | Driving Lucid's deterministic loop from a chat surface — no LLM provider and no secrets inside Lucid. |
 
 </details>

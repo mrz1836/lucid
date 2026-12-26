@@ -1621,6 +1621,7 @@ lucid contact retire <subject...> [--json]
 lucid contact snooze <subject...> [--json]
 lucid contact void <id> [--json]
 lucid contact due [--wrap] [--all] [--json]
+lucid contact daily [--dry-run | --deliver] [--json]
 ```
 
 Keep in touch with the people who matter to you, inside a time frame you choose:
@@ -1672,6 +1673,8 @@ The user guide is [`contact.md`](contact.md); the design record is
   corrected with `every`, `pause`, `resume` or `retire`, never voided.
 - **`due`** is the read view and **`due --wrap`** the Sunday wrap, both below;
   **`--all`** brings dormant people back into either. A read appends nothing.
+- **`daily`** previews — or, with `--deliver`, sends — the optional daily note,
+  below. It appends nothing to the contact store.
 
 State is a fold, never a mutation: every write appends one event and nothing is
 rewritten. Events follow `person merge` redirects at read time, so a cadence, a
@@ -1826,6 +1829,67 @@ template with no model call, posts nothing on an empty week, and never addresses
 anyone but you. Setup and the exact template:
 [`contact.md`](contact.md#turning-the-monday-post-on).
 
+**The daily note.** `lucid contact daily` previews — or, with `--deliver`, sends
+— the optional **daily note** that the contact daily node posts each morning
+inside [`scheduler run`](#scheduler-run). It is config-gated and ships off
+(`contact_daily.enabled: false`; `07:30` by default), renders fixed copy with no
+model call, and never addresses anyone but you
+([`contact.md`](contact.md#the-daily-note),
+[ADR-0017](../adr/0017-scheduled-nudges.md) §3). It reads the same due view as
+the Monday post — never `--all`, so off-limits and dormant people never appear —
+and renders, in order, with a blank line between sections and empty sections
+left out:
+
+1. `🎂 Birthday today: `, the names whose birthday is observed **today** joined
+   by `, `, then ` — a good day to reach out.` A birthday later this week is left
+   to the Monday post.
+2. `**Still open from before**`, then one `- ` line per person.
+3. `**Due this week**`, then one `- ` line per person.
+
+Each person line is the due view's line form
+(`- Sam Rivera (every 4 weeks), last caught up Sep 28`), and there is no opening
+line. The note is capped at 1900 characters on a line boundary, ending
+`…plus more in lucid contact due.` An empty day — no birthday today and nobody
+in either list — sends exactly
+`Nobody on your check-in list needs you today — all clear.` when
+`contact_daily.all_clear` is `true`; with `false` (the default) it sends nothing:
+a `nothing-due` skip, with no message and no alert.
+
+The verb runs the scheduled fire's decisions now. The occurrence is the most
+recent `contact_daily.time` at or before now; its logical date is `date` below.
+Past **6 hours** after that mark the note is skipped `past-cutoff`. It is a
+**dry run** by default: it prints the note, or `skipped: <reason>`, and sends
+nothing, writes no receipt and never reads the channel. `--deliver` posts
+through the scheduled path — the same window, the same read-back-verified
+per-day receipt (`contacts/daily_receipt.json`), the same alerts — so a second
+`--deliver` the same day is skipped `already-delivered`; use it only in place of
+a day's scheduled note. `--dry-run` and `--deliver` are mutually exclusive. With
+`contact_daily.enabled` false it warns on stderr that the scheduler will not
+send the note.
+
+Under `--json` it emits one object, in both modes:
+
+```json
+{"date": "2026-11-04", "would_send": true, "skip_reason": "",
+ "text": "🎂 Birthday today: Jordan Lee — a good day to reach out.\n\n**Due this week**\n- Sam Rivera (every 4 weeks), last caught up Oct 8"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `date` | The occurrence's logical date, `YYYY-MM-DD`. |
+| `would_send` | `true` when the note would send (dry run) or was sent (`--deliver`); `false` on a skip. An all-clear day with `all_clear` on is a send. |
+| `skip_reason` | `""` when it sends; otherwise `nothing-due`, `past-cutoff`, or — under `--deliver` only — `already-delivered`. |
+| `text` | The note exactly as it would be posted; `""` on a skip. |
+
+| Exit | Meaning |
+|------|---------|
+| `0` | It ran — whether the note would send, was sent, or was skipped. A skip is not an error. |
+| `1` | A runtime error, reported on stderr: the check-in lists could not be read (nothing is sent); under `--deliver`, also a failed send, read-back or receipt write, each alerted to the user channel as a scheduled fire would be. A dry run never alerts. |
+| `2` | A usage error: `--dry-run` with `--deliver`, or an argument. |
+
+Every failure and its exact alert copy is in
+[`../mvp/error-states.md`](../mvp/error-states.md) §"Scheduled nudges".
+
 **Off-limits people** can still be written about — a contact, a cadence and a
 snooze for them are your own record — but they never appear in the due view, the
 birthdays block, the Monday post or the wrap. **Dormant people** can be written
@@ -1842,8 +1906,9 @@ candidate keys (§P-5), and the verb never guesses. A multi-word subject joins
 into one name.
 
 The subcommand names shadow a person with the same literal name — reach such a person by their `person_key`.
-`every`, `pause`, `resume`, `retire`, `snooze`, `void` and `due` always run the
-subcommand, so `lucid contact due` is always the due view — the same rule
+`every`, `pause`, `resume`, `retire`, `snooze`, `void`, `due` and `daily` always
+run the subcommand, so `lucid contact due` is always the due view and
+`lucid contact daily` always the daily note — the same rule
 [`person`](#a-subcommand-shadows-a-literal-name) follows.
 
 **Errors.** Every refusal is decided before any append, writes nothing, and ends
@@ -1867,6 +1932,8 @@ lucid contact due
 lucid contact due --json
 lucid contact due --wrap --json
 lucid contact due --all
+lucid contact daily                # what would today's daily note say?
+lucid contact daily --json
 ```
 
 ### retro
@@ -2382,7 +2449,8 @@ lucid validate [--json]
 ```
 
 Read-only verification sweep: the public-boundary (S-7), diagnostic-language
-(S-8), sanctuary, doc-link, Ledger-schema, anchors and chain checks. Writes nothing — it
+(S-8), sanctuary, doc-link, Ledger-schema, anchors, chain and nudge-template
+checks. Writes nothing — it
 won't even scaffold the Ledger. Exits non-zero if any error-severity check fails
 (warnings alone don't). Repo checks are skipped when run outside a checkout; the
 Ledger checks are skipped when no Ledger exists. `--json` emits
@@ -2427,6 +2495,25 @@ loading.
 ```
 warn  chain               engine/chain.json — links[1].excusible is not a chain.json field, so the loader ignores it
 error chain               engine/chain.json — chain.json: "read" is the survival link and can never be excusable — remove "excusable": true from it at a Retro.
+```
+
+The **nudges** check reads the message templates of the scheduled one-way
+nudges ([ADR-0017](../adr/0017-scheduled-nudges.md) §1): every non-empty
+`workout.followup_template` and `weigh_in.template` in `lucid.json`, whether or
+not its feature is enabled. It always runs with the Ledger checks, after
+`chain`, so `ran` includes `nudges`; with no template path set it has nothing to
+check and is clean. Templates are never read when `lucid.json` loads, so this
+check — and the fire-time render — is where a template problem shows up. Each
+unreadable file and each refused template is an `error` finding: `path` is the
+template file, `line` the template line where there is one, `rule` the rule
+(`unreadable`, `unknown-placeholder`, `malformed-placeholder`, `empty-variant`,
+`too-long`, `empty-template`), and the message starts with the config key. A
+`lucid.json` that does not load produces no `nudges` findings, because the
+schema check already reports it. Each reason's fixed copy is row Nd-5 of
+[`../mvp/error-states.md`](../mvp/error-states.md).
+
+```
+error nudges              /home/you/lucid-prompts/weigh-in.md:2 — weigh_in.template: unknown placeholder {{weight_today}} — the weigh-in template takes {{last_weight}} and {{last_date}}
 ```
 
 The **people-identity** check reads the identity log
@@ -2692,7 +2779,10 @@ absorbed by the weekly [witness report](witness-report.md), which runs beside
 the Engine alongside the daily [companion](companion.md) when configured. When
 `contact_weekly` is enabled, the [contact check-in](contact.md) node runs beside
 them too, posting the Monday who's-due list — a fixed, model-free template — to
-the user channel only. The jobs are durable: a daemon killed mid-evening still fires the missed
+the user channel only. The three scheduled one-way nudges — the workout
+follow-up, the daily contact note and the weigh-in
+([ADR-0017](../adr/0017-scheduled-nudges.md)) — run the same way when their
+blocks are set: fixed, model-free text to the user channel only. The jobs are durable: a daemon killed mid-evening still fires the missed
 tripwire on its next supervised start. Catch-up is bounded per periodic: however
 many occurrences were missed, only the most recent one fires. The
 path is deterministic and agent-free — no LLM, ever. It is meant to run
@@ -2745,6 +2835,41 @@ bounded late attempt, a 48-hour stale cut-off that skips and alerts the user
 channel instead of posting a list days late, and idempotency per ISO week
 through `contacts/weekly_receipt.json` (see
 [`../mvp/error-states.md`](../mvp/error-states.md), rows Sc-13 to Sc-15).
+
+**The workout node seeds the follow-up beside its slot.** When the
+[workout companion](workout.md) is enabled, its node seeds two periodics in its
+**own** job store (`LUCID_WORKOUT_DB`), idempotently by slug. The follow-up's
+periodic is declared whether or not the follow-up is on:
+
+| Slug | Fires | Active when |
+|------|-------|-------------|
+| `lucid-workout-daily` | `workout.slot_time` every day | `workout` is **enabled** |
+| `lucid-workout-followup` | `workout.followup_time` on the `workout.followup_weekdays` (cron `0 16 * * 1,2,3,4,5,6` for `16:00` Monday–Saturday; `0 16 * * *` with no weekdays) | `workout.followup_time` is **non-empty**; otherwise it is declared **inactive** under the placeholder cron `0 0 1 1 *`, which the builder never produces, so turning the follow-up back on is always a schedule change that starts at the next mark |
+
+**The daily contact note and the weigh-in seed one each.** When
+`contact_daily.enabled` or `weigh_in.enabled` is set, that node seeds exactly one
+periodic in its **own** job store, idempotently by slug; while its block is off
+the node does not start and its store is never created:
+
+| Slug | Fires | Active when |
+|------|-------|-------------|
+| `lucid-contact-daily` | `contact_daily.time` every day (cron `30 7 * * *` by default) | `contact_daily` is **enabled** (store `LUCID_CONTACT_DAILY_DB`) |
+| `lucid-weigh-in` | `weigh_in.weekday` at `weigh_in.time` (cron `0 9 * * 6` by default) | `weigh_in` is **enabled** (store `LUCID_WEIGH_IN_DB`) |
+
+All three nudges share one reliability shape. A freshly declared periodic — and
+one whose schedule changed — fires at its next mark, never on the spot. Each fire
+resolves the most recent configured mark at or before now, so a catch-up on an
+off day never posts on the wrong day. A fire past its cut-off — 3 hours for the
+follow-up, 6 for the daily note and the weigh-in — is skipped with an alert to
+the user channel instead of a stale reminder, and no nudge carries a late note.
+Idempotency is per occurrence through each nudge's read-back-verified receipt
+(`engine/companion/receipt_workout_followup.json`, `contacts/daily_receipt.json`,
+`engine/companion/receipt_weigh_in.json`). A follow-up on a day with a workout
+logged records a quiet `workout-logged` skip, and an empty daily note with
+`all_clear` off a quiet `nothing-due` skip (see
+[`../mvp/error-states.md`](../mvp/error-states.md), rows Nd-1 to Nd-10). The
+dry-run verbs [`workout followup`](#workout), [`contact daily`](#contact) and
+[`weigh-in fire`](#weigh-in) show what each would do now.
 
 **Startup self-heal.** After seeding, the daemon runs the same reconcile pass
 that [`scheduler reconcile`](#scheduler-reconcile) exposes: any periodic that is
@@ -2904,25 +3029,28 @@ The command resolves the two disposable job-store paths exactly as the daemon do
 (flag → env → OS-user-config default) and **always prints the resolved paths**, so
 an environment / launchd path drift is visible rather than silently green.
 
-**It names all five job stores, not just the two it fully inspects.** The scheduler runs
-**five** independent disposable job stores — one each for the Engine, the companion,
-the weekly witness report, the workout companion, and the weekly contact check-in
-post — and only the Engine store is pinned into the launchd plist as
-`LUCID_SCHEDULER_DB`. The other four resolve their own default under the OS
-user-config dir, independently of it. So a schema repair, a relocation, or a backup
-keyed on the pinned path alone is a fix applied to a **fifth** of the surface, and
-nothing about that path reveals the other four exist. `status` therefore prints the
+**It names all seven job stores, not just the two it fully inspects.** The scheduler runs
+**seven** independent disposable job stores — one each for the Engine, the companion,
+the weekly witness report, the workout companion, the weekly contact check-in
+post, the daily contact note and the weigh-in — and only the Engine store is
+pinned into the launchd plist as `LUCID_SCHEDULER_DB`. The other six resolve their
+own default under the OS user-config dir, independently of it. So a schema
+repair, a relocation, or a backup keyed on the pinned path alone is a fix applied
+to a **seventh** of the surface, and nothing about that path reveals the other six
+exist. `status` therefore prints the
 whole set — each store's resolved path beside the environment variable that moves
 it — resolved through each daemon's own resolver, so a printed path is the file
 that daemon actually opens:
 
 ```
-Job stores (5; only the Engine store is pinned by the launchd plist):
+Job stores (7; only the Engine store is pinned by the launchd plist):
   engine           /path/to/flywheel.db        (LUCID_SCHEDULER_DB)
   companion        /path/to/companion.db       (LUCID_COMPANION_DB)
   witness-report   /path/to/witness-report.db  (LUCID_WITNESS_REPORT_DB)
   workout          /path/to/workout.db         (LUCID_WORKOUT_DB)
   contact-weekly   /path/to/contact-weekly.db  (LUCID_CONTACT_WEEKLY_DB)
+  contact-daily    /path/to/contact-daily.db   (LUCID_CONTACT_DAILY_DB)
+  weigh-in         /path/to/weigh-in.db        (LUCID_WEIGH_IN_DB)
 ```
 
 The block is **informational**: it is reported in both the text and `--json`
@@ -2934,9 +3062,11 @@ The Engine and companion stores — the two with inspection flags
 workout stores have no flags: they are read only for the compose-fallback scan
 below, opened read-only at the path printed here, and relocated only by
 `LUCID_WITNESS_REPORT_DB` / `LUCID_WORKOUT_DB`. Their periodics and failures are
-not inspected. The contact-weekly store is listed for its path alone: its post
-is a fixed template with no model compose, so it has no fallbacks to scan, and
-it is relocated only by `LUCID_CONTACT_WEEKLY_DB`.
+not inspected. The contact-weekly, contact-daily and weigh-in stores are listed
+for their paths alone: each sends fixed, model-free text with no model compose,
+so it has no fallbacks to scan, and each is relocated only by its own variable
+(`LUCID_CONTACT_WEEKLY_DB`, `LUCID_CONTACT_DAILY_DB`, `LUCID_WEIGH_IN_DB`). The
+workout follow-up lives in the workout store beside the daily slot.
 
 **Recent compose fallbacks.** A scheduled compose — the morning and night
 companion, the daily workout, the weekly witness report — that cannot use the
@@ -4203,6 +4333,7 @@ lucid workout log [drop...] [flags]
 lucid workout amend <obs-id> [--rpe <0-10>] [--duration <min>] [--type <text>]
              [--movements <a,b>] [--parts <a,b>] [--notes <text> | --notes-file <path|->]
              [--day <date>] [--json]
+lucid workout followup [--dry-run | --deliver] [--json]
 ```
 
 The optional, **config-gated** workout companion — it recommends today's session,
@@ -4282,8 +4413,63 @@ new correction id, no score. Full table:
 [`../mvp/error-states.md`](../mvp/error-states.md) §"Workout module"; guide:
 [`workout.md`](workout.md#amending-a-logged-session).
 
+**`lucid workout followup`** previews — or, with `--deliver`, sends — the
+optional **afternoon follow-up**: a short, **model-free** check on whether
+today's workout happened, rendered from a template and skipped when a workout is
+already logged ([`workout.md`](workout.md#the-afternoon-follow-up),
+[ADR-0017](../adr/0017-scheduled-nudges.md) §2). It is on when `workout.enabled`
+is true and `workout.followup_time` is non-empty (empty is off); it runs on the
+cron weekdays in `workout.followup_weekdays` (empty is every day) and reads its
+text from `workout.followup_template` (empty is the generic built-in). The verb
+runs the scheduled fire's decisions now:
+
+1. **The occurrence.** The most recent configured mark at or before now; its
+   logical date is `date` below. On a day outside `followup_weekdays` — a Sunday
+   under Monday–Saturday — that is the last configured day's mark.
+2. **The window.** Past **3 hours** after the mark the follow-up is skipped
+   `past-cutoff`.
+3. **Already logged.** Any `workout` event on that logical date skips it
+   `workout-logged`: a session or an anchor-only capture, with amendments folded
+   first, so a session re-dated onto the day counts and one re-dated off it does
+   not. A `body_state` reading alone never counts.
+4. **The text.** The template's variant for that date (variants separated by a
+   `---` line rotate by logical date), rendered with no values — the follow-up
+   template takes no placeholders.
+
+It is a **dry run** by default: it prints the message, or `skipped: <reason>`,
+and sends nothing, writes no receipt and never reads the channel. `--deliver`
+posts through the scheduled path — the same window, the same read-back-verified
+receipt (`engine/companion/receipt_workout_followup.json`), the same alerts — so
+a second `--deliver` the same day is skipped `already-delivered`; use it only in
+place of a day's scheduled send. `--dry-run` and `--deliver` are mutually
+exclusive. With `followup_time` empty it warns on stderr that the scheduler will
+not send the follow-up.
+
+Under `--json` it emits one object, in both modes:
+
+```json
+{"date": "2026-01-06", "would_send": false, "skip_reason": "workout-logged", "text": ""}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `date` | The occurrence's logical date, `YYYY-MM-DD`. |
+| `would_send` | `true` when the follow-up would send (dry run) or was sent (`--deliver`); `false` on a skip. |
+| `skip_reason` | `""` when it sends; otherwise `workout-logged`, `past-cutoff`, or — under `--deliver` only — `already-delivered`. |
+| `text` | The message exactly as it would be posted; `""` on a skip. |
+
+| Exit | Meaning |
+|------|---------|
+| `0` | It ran — whether the follow-up would send, was sent, or was skipped. A skip is not an error. |
+| `1` | A runtime error, reported on stderr, and nothing is sent: the workout records could not be read, or the template could not be read or was refused ([`validate`](#validate)'s `nudges` check names the problem); under `--deliver`, also a failed send, read-back or receipt write, each alerted to the user channel as a scheduled fire would be. A dry run never alerts. |
+| `2` | A usage error: `--dry-run` with `--deliver`, or an argument. |
+
+Every failure and its exact alert copy is in
+[`../mvp/error-states.md`](../mvp/error-states.md) §"Scheduled nudges".
+
 **Provider-backed** for phrasing (the `provider` block), with a deterministic
-fallback; the recommendation itself and the capture parser are model-free.
+fallback; the recommendation itself, the capture parser and the afternoon
+follow-up are model-free.
 
 ```sh
 lucid workout                          # today's recommendation, phrased
@@ -4298,6 +4484,8 @@ lucid workout amend obs_2026_01_15_001 --parts fingers,forearms --duration 50
 lucid workout amend obs_2026_01_15_001 --day @yesterday   # move it to the right day
 printf 'grip gave out on the last set; tape & chalk next time\n' \
   | lucid workout amend obs_2026_01_15_001 --notes-file -
+lucid workout followup                 # what would the afternoon follow-up do now?
+lucid workout followup --json
 ```
 
 ### Provider configuration (agentic verbs)
@@ -4322,6 +4510,76 @@ invocation contract: [`../adr/0006-model-access.md`](../adr/0006-model-access.md
 > Cobra also provides two built-ins that aren't specific to Lucid: `lucid help
 > [command]` for help on any command, and `lucid completion <bash|zsh|fish|powershell>`
 > to generate a shell-completion script.
+
+### weigh-in
+
+```
+lucid weigh-in fire [--dry-run | --deliver] [--json]
+```
+
+The optional, **config-gated** weekly weigh-in: a **model-free** prompt to step
+on the scale that shows the last `weight` reading
+([`weigh-in.md`](weigh-in.md), [ADR-0017](../adr/0017-scheduled-nudges.md) §4).
+The weigh-in node posts it inside [`scheduler run`](#scheduler-run) when
+`weigh_in.enabled` is set, to the user channel only. It ships off; the default
+mark is Saturday `09:00` (`weigh_in.weekday` `6`, `weigh_in.time` `"09:00"`).
+`weigh-in` is a top-level group with one subcommand, `fire`.
+
+**`lucid weigh-in fire`** runs the scheduled fire's decisions now:
+
+1. **The occurrence.** The most recent configured weekday and time at or before
+   now; its date is `date` below.
+2. **The window.** Past **6 hours** after the mark the weigh-in is skipped
+   `past-cutoff`.
+3. **The last reading.** The last `weight` row up to that date under the
+   [measurement export's](#measurement-export-rules) fold: voided readings are
+   dropped from the whole history first, non-numeric values are skipped, and rows
+   order by logical date, then id. `{{last_weight}}` is its value and unit as
+   recorded (`170.2 lb`; the value alone when no unit was recorded), and
+   `{{last_date}}` its date as `Jan 2`, or `Jan 2, 2006` when it falls in another
+   year than the occurrence. With no reading both are empty.
+4. **The text.** The template at `weigh_in.template` (empty is the generic
+   built-in), its variant for that date, rendered with those two values. A line
+   holding a placeholder whose value is empty is dropped whole, so with no
+   reading the last-reading line simply disappears; that is not an error.
+
+It is a **dry run** by default: it prints the message, or `skipped: <reason>`,
+and sends nothing, writes no receipt and never reads the channel. `--deliver`
+posts through the scheduled path — the same window, the same read-back-verified
+receipt (`engine/companion/receipt_weigh_in.json`), the same alerts — so a second
+`--deliver` for the same weigh-in is skipped `already-delivered`; use it only in
+place of a scheduled weigh-in. `--dry-run` and `--deliver` are mutually
+exclusive. With `weigh_in.enabled` false it warns on stderr that the scheduler
+will not send the weigh-in.
+
+Under `--json` it emits one object, in both modes:
+
+```json
+{"date": "2026-01-03", "would_send": true, "skip_reason": "",
+ "text": "Weekly weigh-in — step on the scale before breakfast.\nLast reading: 170.2 lb (Jan 2)\nLog it with: lucid obs measurement weight <value> <unit>"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `date` | The occurrence's logical date, `YYYY-MM-DD`. |
+| `would_send` | `true` when the weigh-in would send (dry run) or was sent (`--deliver`); `false` on a skip. A weigh-in with no reading still sends. |
+| `skip_reason` | `""` when it sends; otherwise `past-cutoff`, or — under `--deliver` only — `already-delivered`. |
+| `text` | The message exactly as it would be posted; `""` on a skip. |
+
+| Exit | Meaning |
+|------|---------|
+| `0` | It ran — whether the weigh-in would send, was sent, or was skipped. A skip is not an error. |
+| `1` | A runtime error, reported on stderr, and nothing is sent: the measurements could not be read, or the template could not be read or was refused ([`validate`](#validate)'s `nudges` check names the problem); under `--deliver`, also a failed send, read-back or receipt write, each alerted to the user channel as a scheduled fire would be. A dry run never alerts. |
+| `2` | A usage error: `--dry-run` with `--deliver`, or an argument. |
+
+Every failure and its exact alert copy is in
+[`../mvp/error-states.md`](../mvp/error-states.md) §"Scheduled nudges".
+
+```sh
+lucid weigh-in fire               # what would the weigh-in say now?
+lucid weigh-in fire --json
+lucid weigh-in fire --deliver     # post it now, in place of the scheduled send
+```
 
 ### injury
 
@@ -4774,7 +5032,11 @@ scheduler's, not a command's: pre-committed templates. The config-gated
 Mirror-side sends (the daily companion and the weekly witness report, which
 replaced the retired monthly heartbeat) run beside them, as does the config-gated
 Monday contact check-in post — a fixed, model-free template to the user channel
-([`contact`](#contact)). See
+([`contact`](#contact)) — and the three scheduled one-way nudges, each fixed,
+model-free text to the user channel: the workout follow-up
+([`workout`](#workout)), the daily contact note ([`contact`](#contact)) and the
+weigh-in ([`weigh-in`](#weigh-in)). A harness previews them only with the
+dry-run verbs; delivery stays scheduler-owned. See
 [`../mvp/engine-module.md`](../mvp/engine-module.md).
 
 ## Environment variables
@@ -4784,10 +5046,12 @@ Monday contact check-in post — a fixed, model-free template to the user channe
 | `LUCID_HOME` | Override the Ledger location (default `~/.lucid/`). |
 | `LUCID_NO_UPDATE_CHECK` | Silence the passive "a new version is available" notice (`1`/`true`); the shared `NO_UPDATE_CHECK` and `CI` also disable it. |
 | `LUCID_HARNESS_TOKEN` | The chat-bot token `lucid scheduler run` posts with (a Discord bot token). Injected at spawn — vaulted in `hush` and never committed (ADR-0005); the binary reads it only from the environment. |
-| `LUCID_USER_CHANNEL_ID` | Real channel ID the scheduler's logical `"user"` sends resolve to — the primary Lucid channel (bell, L1, and the Monday contact check-in post when enabled). Injected, never committed. |
+| `LUCID_USER_CHANNEL_ID` | Real channel ID the scheduler's logical `"user"` sends resolve to — the primary Lucid channel (bell, L1, the Monday contact check-in post, and the workout follow-up, daily contact note and weigh-in when enabled). Injected, never committed. |
 | `LUCID_WITNESS_CHANNEL_ID` | Real channel ID the logical `"witness"` sends resolve to — the dedicated witness channel (L2 escalation, weekly witness report). Injected, never committed. |
 | `LUCID_SCHEDULER_DB` | Optional override for the scheduler's durable Engine job-store path; `--db` (on `run` and `reconcile`) or `--scheduler-db` (on `status`) overrides it. Defaults outside `~/.lucid/` (disposable machinery, ADR-0004). |
 | `LUCID_COMPANION_DB` | Optional override for the companion's disposable job-store path, read by `lucid scheduler status` and `lucid scheduler reconcile`; the `--companion-db` flag on either command overrides it. Defaults under the OS user-config dir, outside `~/.lucid/`. |
 | `LUCID_WITNESS_REPORT_DB` | Optional override for the weekly witness report's disposable job-store path. Defaults under the OS user-config dir, outside `~/.lucid/` (disposable machinery, never the record). Also read (read-only) by `lucid scheduler status` for its compose-fallback scan. |
 | `LUCID_WORKOUT_DB` | Optional override for the workout companion's disposable job-store path. Defaults under the OS user-config dir, outside `~/.lucid/` (disposable machinery, never the record). Also read (read-only) by `lucid scheduler status` for its compose-fallback scan. |
 | `LUCID_CONTACT_WEEKLY_DB` | Optional override for the weekly contact check-in post's disposable job-store path (default `contact-weekly.db`). Defaults under the OS user-config dir, outside `~/.lucid/` (disposable machinery, never the record). `lucid scheduler status` lists its resolved path. |
+| `LUCID_CONTACT_DAILY_DB` | Optional override for the daily contact note's disposable job-store path (default `contact-daily.db`). Defaults under the OS user-config dir, outside `~/.lucid/` (disposable machinery, never the record). `lucid scheduler status` lists its resolved path. |
+| `LUCID_WEIGH_IN_DB` | Optional override for the weigh-in's disposable job-store path (default `weigh-in.db`). Defaults under the OS user-config dir, outside `~/.lucid/` (disposable machinery, never the record). `lucid scheduler status` lists its resolved path. |
