@@ -1388,3 +1388,332 @@ func TestUnmarshal_ContactWeeklyAbsentReadsDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, override.ContactWeekly, got.ContactWeekly, "valid overrides round-trip")
 }
+
+// followupBase is an enabled workout block with a valid 15:00 card slot, the
+// base every follow-up validation case mutates.
+func followupBase() WorkoutConfig {
+	return WorkoutConfig{
+		Enabled:      true,
+		Program:      "p.json",
+		SlotTime:     "15:00",
+		SystemPrompt: "s.md",
+		Template:     "t.md",
+	}
+}
+
+// TestWorkoutConfigFollowupValidate pins the follow-up's load-time rules
+// (ADR-0017 §2; error-states.md Nd-9): the keys are checked only when the
+// follow-up is on (workout enabled and followup_time set), and each refusal
+// names its key with the documented fixed wording. The template path is never
+// read at load.
+func TestWorkoutConfigFollowupValidate(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*WorkoutConfig)
+		wantErr string // empty → validates
+	}{
+		{
+			name: "off_ignores_bad_weekdays",
+			mutate: func(w *WorkoutConfig) {
+				w.FollowupTime = ""
+				w.FollowupWeekdays = []int{9, 9, -1}
+				w.FollowupTemplate = "/does/not/exist.md"
+			},
+		},
+		{
+			name: "valid_on",
+			mutate: func(w *WorkoutConfig) {
+				w.FollowupTime = "16:00"
+				w.FollowupWeekdays = []int{1, 2, 3, 4, 5, 6}
+				w.FollowupTemplate = "/never/read/at/load.md"
+			},
+		},
+		{
+			name:    "bad_time",
+			mutate:  func(w *WorkoutConfig) { w.FollowupTime = "4pm" },
+			wantErr: `config: workout.followup_time "4pm" must be a valid HH:MM, or empty to turn the follow-up off`,
+		},
+		{
+			name:    "not_after_slot_time",
+			mutate:  func(w *WorkoutConfig) { w.FollowupTime = "15:00" },
+			wantErr: `config: workout.followup_time "15:00" must be later than workout.slot_time "15:00"`,
+		},
+		{
+			name: "weekday_out_of_range",
+			mutate: func(w *WorkoutConfig) {
+				w.FollowupTime = "16:00"
+				w.FollowupWeekdays = []int{1, 7}
+			},
+			wantErr: "config: workout.followup_weekdays value 7 must be 0 (Sunday) to 6 (Saturday)",
+		},
+		{
+			name: "duplicate_weekday",
+			mutate: func(w *WorkoutConfig) {
+				w.FollowupTime = "16:00"
+				w.FollowupWeekdays = []int{1, 2, 2}
+			},
+			wantErr: "config: workout.followup_weekdays lists 2 more than once",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			c.Workout = followupBase()
+			tc.mutate(&c.Workout)
+			err := c.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, tc.wantErr, err.Error())
+		})
+	}
+
+	t.Run("earlier_than_slot_refused", func(t *testing.T) {
+		c := Default()
+		c.Workout = followupBase()
+		c.Workout.FollowupTime = "09:00"
+		err := c.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "workout.followup_time")
+	})
+	t.Run("negative_weekday_refused", func(t *testing.T) {
+		c := Default()
+		c.Workout = followupBase()
+		c.Workout.FollowupTime = "16:00"
+		c.Workout.FollowupWeekdays = []int{-1}
+		err := c.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "workout.followup_weekdays")
+	})
+	t.Run("disabled_workout_ignores_followup", func(t *testing.T) {
+		c := Default()
+		c.Workout = WorkoutConfig{FollowupTime: "nope", FollowupWeekdays: []int{8}}
+		require.NoError(t, c.Validate(), "a disabled workout block is inert, follow-up keys included")
+		assert.False(t, c.Workout.FollowupOn())
+	})
+	t.Run("followup_on_gate", func(t *testing.T) {
+		w := followupBase()
+		assert.False(t, w.FollowupOn(), "empty followup_time is off")
+		w.FollowupTime = "16:00"
+		assert.True(t, w.FollowupOn())
+		w.Enabled = false
+		assert.False(t, w.FollowupOn(), "a disabled workout turns the follow-up off")
+	})
+	t.Run("empty_weekdays_never_null", func(t *testing.T) {
+		c := Default()
+		c.Workout = followupBase()
+		c.Workout.FollowupTime = "16:00"
+		for _, days := range [][]int{nil, {}} {
+			c.Workout.FollowupWeekdays = days
+			b, err := c.Marshal()
+			require.NoError(t, err)
+			assert.NotContains(t, string(b), "followup_weekdays", "an empty weekday list is omitted, never null")
+			assert.Contains(t, string(b), `"followup_time": "16:00"`)
+			assert.Contains(t, string(b), `"followup_template": ""`)
+		}
+		c.Workout.FollowupWeekdays = []int{1, 6}
+		b, err := c.Marshal()
+		require.NoError(t, err)
+		got, err := Unmarshal(b)
+		require.NoError(t, err)
+		assert.Equal(t, []int{1, 6}, got.Workout.FollowupWeekdays, "a set weekday list round-trips")
+	})
+}
+
+// TestContactDailyConfigDefaultsAndValidate pins the contact_daily block
+// (ADR-0017 §3): off, a 07:30 mark and no all-clear line by default, exactly the
+// three documented keys, a disabled block always validates, an enabled block
+// with a bad time is refused naming the key, and an absent block clips to the
+// defaults silently.
+func TestContactDailyConfigDefaultsAndValidate(t *testing.T) {
+	assert.Equal(t, ContactDailyConfig{Enabled: false, Time: "07:30", AllClear: false}, Default().ContactDaily)
+	assert.Equal(t, Default().ContactDaily, DefaultContactDaily())
+
+	b, err := Default().Marshal()
+	require.NoError(t, err)
+	var m struct {
+		ContactDaily map[string]any `json:"contact_daily"`
+	}
+	require.NoError(t, json.Unmarshal(b, &m))
+	assert.Equal(t, map[string]any{"enabled": false, "time": "07:30", "all_clear": false}, m.ContactDaily,
+		"exactly the three documented keys — credential-dumb, no channel id or token")
+
+	for name, cd := range map[string]ContactDailyConfig{
+		"the default":      DefaultContactDaily(),
+		"the zero block":   {},
+		"a malformed time": {Time: "7:30am"},
+	} {
+		t.Run("disabled/"+name, func(t *testing.T) {
+			c := Default()
+			c.ContactDaily = cd
+			require.NoError(t, c.Validate(), "a disabled block always validates")
+		})
+	}
+
+	for name, cd := range map[string]ContactDailyConfig{
+		"default mark":   {Enabled: true, Time: "07:30"},
+		"all clear on":   {Enabled: true, Time: "07:30", AllClear: true},
+		"a custom mark":  {Enabled: true, Time: "10:15"},
+		"single digit h": {Enabled: true, Time: "7:30"},
+	} {
+		t.Run("enabled/valid/"+name, func(t *testing.T) {
+			c := Default()
+			c.ContactDaily = cd
+			require.NoError(t, c.Validate())
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		time string
+		want string
+	}{
+		"a malformed time":     {"7:30am", `config: contact_daily.time "7:30am" must be a valid HH:MM when contact_daily.enabled is true`},
+		"an out-of-range hour": {"24:00", `config: contact_daily.time "24:00" must be a valid HH:MM when contact_daily.enabled is true`},
+		"an empty time":        {"", `config: contact_daily.time "" must be a valid HH:MM when contact_daily.enabled is true`},
+	} {
+		t.Run("enabled/invalid/"+name, func(t *testing.T) {
+			c := Default()
+			c.ContactDaily = ContactDailyConfig{Enabled: true, Time: tc.time}
+			err := c.Validate()
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+	}
+
+	zero := Default()
+	zero.ContactDaily = ContactDailyConfig{}
+	clipped, warnings := zero.Clip()
+	assert.Empty(t, warnings, "an absent block is not a clip")
+	assert.Equal(t, DefaultContactDaily(), clipped.ContactDaily, "a config built without the block clips to the defaults")
+
+	set := ContactDailyConfig{Enabled: true, Time: "08:00", AllClear: true}
+	assert.Equal(t, set, set.OrDefault(), "a set block is kept")
+}
+
+// TestWeighInConfigDefaultsAndValidate pins the weigh_in block (ADR-0017 §4):
+// off, a Saturday 09:00 mark and the built-in template by default, exactly the
+// four documented keys, a disabled block always validates, an enabled block with
+// a bad time or weekday is refused naming the key, the template path is never
+// read at load, and an absent block clips to the defaults silently.
+func TestWeighInConfigDefaultsAndValidate(t *testing.T) {
+	assert.Equal(t, WeighInConfig{Enabled: false, Weekday: 6, Time: "09:00", Template: ""}, Default().WeighIn)
+	assert.Equal(t, Default().WeighIn, DefaultWeighIn())
+
+	b, err := Default().Marshal()
+	require.NoError(t, err)
+	var m struct {
+		WeighIn map[string]any `json:"weigh_in"`
+	}
+	require.NoError(t, json.Unmarshal(b, &m))
+	assert.Equal(t, map[string]any{"enabled": false, "weekday": float64(6), "time": "09:00", "template": ""}, m.WeighIn,
+		"exactly the four documented keys — credential-dumb, no channel id or token")
+
+	for name, wi := range map[string]WeighInConfig{
+		"the default":      DefaultWeighIn(),
+		"the zero block":   {},
+		"a malformed time": {Time: "9am", Weekday: 6},
+		"a bogus weekday":  {Time: "09:00", Weekday: 9},
+	} {
+		t.Run("disabled/"+name, func(t *testing.T) {
+			c := Default()
+			c.WeighIn = wi
+			require.NoError(t, c.Validate(), "a disabled block always validates")
+		})
+	}
+
+	valid := Default()
+	valid.WeighIn = WeighInConfig{Enabled: true, Weekday: 6, Time: "09:00", Template: "/never/read/at/load.md"}
+	require.NoError(t, valid.Validate(), "a missing template file is never a load error")
+	sunday := Default()
+	sunday.WeighIn = WeighInConfig{Enabled: true, Weekday: 0, Time: "07:00"}
+	require.NoError(t, sunday.Validate(), "weekday 0 (Sunday) is a real weekday")
+
+	for name, tc := range map[string]struct {
+		wi   WeighInConfig
+		want string
+	}{
+		"a malformed time":      {WeighInConfig{Enabled: true, Weekday: 6, Time: "9am"}, `config: weigh_in.time "9am" must be a valid HH:MM when weigh_in.enabled is true`},
+		"an empty time":         {WeighInConfig{Enabled: true, Weekday: 6, Time: ""}, `config: weigh_in.time "" must be a valid HH:MM when weigh_in.enabled is true`},
+		"a weekday past Sunday": {WeighInConfig{Enabled: true, Weekday: 7, Time: "09:00"}, "config: weigh_in.weekday 7 must be 0 (Sunday) to 6 (Saturday) when weigh_in.enabled is true"},
+		"a negative weekday":    {WeighInConfig{Enabled: true, Weekday: -1, Time: "09:00"}, "config: weigh_in.weekday -1 must be 0 (Sunday) to 6 (Saturday) when weigh_in.enabled is true"},
+	} {
+		t.Run("enabled/invalid/"+name, func(t *testing.T) {
+			c := Default()
+			c.WeighIn = tc.wi
+			err := c.Validate()
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+	}
+
+	zero := Default()
+	zero.WeighIn = WeighInConfig{}
+	clipped, warnings := zero.Clip()
+	assert.Empty(t, warnings, "an absent block is not a clip")
+	assert.Equal(t, DefaultWeighIn(), clipped.WeighIn, "a config built without the block clips to the defaults")
+
+	set := WeighInConfig{Enabled: true, Weekday: 5, Time: "08:00", Template: "/x.md"}
+	assert.Equal(t, set, set.OrDefault(), "a set block is kept")
+}
+
+// TestUnmarshalPreseedsNudgeBlocks: Unmarshal pre-seeds contact_daily and
+// weigh_in exactly as it does contact_weekly, so an absent block or key reads
+// the defaults, a set key wins, and the follow-up keys read off when absent. A
+// lucid.json written before any nudge key existed loads with no clip warning and
+// validates unchanged.
+func TestUnmarshalPreseedsNudgeBlocks(t *testing.T) {
+	absent, err := Unmarshal([]byte(`{"version": 1, "recent_window": 7, "recent_window_max": 14}`))
+	require.NoError(t, err)
+	assert.Equal(t, DefaultContactDaily(), absent.ContactDaily, "an absent contact_daily block reads the defaults")
+	assert.Equal(t, DefaultWeighIn(), absent.WeighIn, "an absent weigh_in block reads the defaults")
+	assert.Empty(t, absent.Workout.FollowupTime, "absent follow-up keys read off")
+	assert.Nil(t, absent.Workout.FollowupWeekdays)
+	assert.Empty(t, absent.Workout.FollowupTemplate)
+
+	enabledOnly, err := Unmarshal([]byte(`{"version": 1, "contact_daily": {"enabled": true}, "weigh_in": {"enabled": true}}`))
+	require.NoError(t, err)
+	assert.Equal(t, ContactDailyConfig{Enabled: true, Time: "07:30"}, enabledOnly.ContactDaily,
+		"flipping enabled alone keeps the 07:30 mark")
+	assert.Equal(t, WeighInConfig{Enabled: true, Weekday: 6, Time: "09:00"}, enabledOnly.WeighIn,
+		"flipping enabled alone keeps the Saturday 09:00 mark")
+
+	partial, err := Unmarshal([]byte(`{"version": 1, "contact_daily": {"all_clear": true}, "weigh_in": {"template": "/t.md"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, ContactDailyConfig{Time: "07:30", AllClear: true}, partial.ContactDaily,
+		"a set key wins, a missing key keeps its default")
+	assert.Equal(t, WeighInConfig{Weekday: 6, Time: "09:00", Template: "/t.md"}, partial.WeighIn)
+
+	// A pre-change lucid.json: today's default file with every nudge key and
+	// block removed, and the workout feature on — the shape an existing Ledger
+	// carries.
+	pre := Default()
+	pre.Workout = followupBase()
+	raw, err := pre.Marshal()
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	delete(doc, "contact_daily")
+	delete(doc, "weigh_in")
+	workout, ok := doc["workout"].(map[string]any)
+	require.True(t, ok)
+	for _, k := range []string{"followup_time", "followup_weekdays", "followup_template"} {
+		delete(workout, k)
+	}
+	fixture, err := json.Marshal(doc)
+	require.NoError(t, err)
+	for _, k := range []string{"contact_daily", "weigh_in", "followup_"} {
+		require.NotContains(t, string(fixture), k, "the fixture predates the nudge keys")
+	}
+
+	loaded, err := Unmarshal(fixture)
+	require.NoError(t, err)
+	clipped, warnings := loaded.Clip()
+	assert.Empty(t, warnings, "a pre-change file raises no clip warning")
+	require.NoError(t, clipped.Validate(), "a pre-change file validates unchanged")
+	assert.Equal(t, pre, clipped, "a pre-change file reads exactly today's defaults for the new keys")
+	assert.False(t, clipped.Workout.FollowupOn())
+	assert.False(t, clipped.ContactDaily.Enabled)
+	assert.False(t, clipped.WeighIn.Enabled)
+}
