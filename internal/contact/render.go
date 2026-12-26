@@ -261,20 +261,10 @@ const (
 // [MondayMoreTail]. There is no trailing newline.
 func RenderMondayPost(v DueView) (post string, ok bool) {
 	parts := []string{MondayOpening}
-	for _, s := range []section{
+	parts = append(parts, renderBoldSections([]section{
 		{HeadingDueThisWeek, v.DueThisWeek},
 		{HeadingStillOpen, v.StillOpen},
-	} {
-		if len(s.rows) == 0 {
-			continue
-		}
-		lines := make([]string, 0, len(s.rows)+1)
-		lines = append(lines, "**"+s.heading+"**")
-		for _, row := range s.rows {
-			lines = append(lines, "- "+RenderDueLine(row, v.Day))
-		}
-		parts = append(parts, strings.Join(lines, "\n"))
-	}
+	}, v.Day)...)
 	if len(v.Birthdays) > 0 {
 		names := make([]string, 0, len(v.Birthdays))
 		for _, b := range v.Birthdays {
@@ -286,6 +276,75 @@ func RenderMondayPost(v DueView) (post string, ok bool) {
 		return "", false
 	}
 	return capPost(strings.Join(parts, "\n\n")), true
+}
+
+// The daily note's fixed copy (ADR-0017 §3). The lists reuse the Monday post's
+// bold headings and the read view's line form; the birthday line and the
+// all-clear line are the note's own.
+const (
+	// DailyBirthdayPrefix leads the note's single birthday line, which names
+	// only the birthdays observed today.
+	DailyBirthdayPrefix = "🎂 Birthday today: "
+	// DailyBirthdayTail ends the birthday line.
+	DailyBirthdayTail = " — a good day to reach out."
+	// DailyAllClear is the whole note on an empty day when the all-clear line
+	// is on (contact_daily.all_clear), so the user can see the note ran.
+	DailyAllClear = "Nobody on your check-in list needs you today — all clear."
+)
+
+// RenderDailyNote renders the fixed, model-free daily note (ADR-0017 §3), in
+// this order: one birthday line naming everyone whose birthday is observed
+// today ("🎂 Birthday today: Jordan Lee — a good day to reach out.", several
+// names joined with ", "), then the bold "Still open from before" list, then
+// the bold "Due this week" list, in the read view's line form. A birthday later
+// this week is left to the Monday post, and "Coming up next week" never
+// appears. There is no opening line, so the birthday stays on top. Sections are
+// joined by a blank line and an empty one is left out. An empty day — no
+// birthday today and both lists empty — returns [DailyAllClear] and ok true when
+// allClear is set, and "" and ok false otherwise: it posts nothing. A note
+// longer than [MondayPostCap] characters is cut at a line boundary and ends with
+// [MondayMoreTail]. There is no trailing newline.
+func RenderDailyNote(v DueView, allClear bool) (note string, ok bool) {
+	var parts []string
+	var names []string
+	for _, b := range v.Birthdays {
+		if b.Date == v.Day {
+			names = append(names, b.DisplayName)
+		}
+	}
+	if len(names) > 0 {
+		parts = append(parts, DailyBirthdayPrefix+strings.Join(names, ", ")+DailyBirthdayTail)
+	}
+	parts = append(parts, renderBoldSections([]section{
+		{HeadingStillOpen, v.StillOpen},
+		{HeadingDueThisWeek, v.DueThisWeek},
+	}, v.Day)...)
+	if len(parts) == 0 {
+		if allClear {
+			return DailyAllClear, true
+		}
+		return "", false
+	}
+	return capPost(strings.Join(parts, "\n\n")), true
+}
+
+// renderBoldSections renders each non-empty section as its heading in bold
+// followed by "- " person lines, one string per section — the posted form of
+// the lists the Monday post and the daily note share.
+func renderBoldSections(sections []section, today string) []string {
+	var out []string
+	for _, s := range sections {
+		if len(s.rows) == 0 {
+			continue
+		}
+		lines := make([]string, 0, len(s.rows)+1)
+		lines = append(lines, "**"+s.heading+"**")
+		for _, row := range s.rows {
+			lines = append(lines, "- "+RenderDueLine(row, today))
+		}
+		out = append(out, strings.Join(lines, "\n"))
+	}
+	return out
 }
 
 // capPost returns post unchanged when it fits [MondayPostCap] characters, and

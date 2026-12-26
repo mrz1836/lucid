@@ -3,11 +3,14 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mrz1836/lucid/internal/contact"
+	"github.com/mrz1836/lucid/internal/contactdaily"
+	"github.com/mrz1836/lucid/internal/notify"
 	"github.com/mrz1836/lucid/internal/router"
 )
 
@@ -23,6 +26,12 @@ const (
 	flagContactNoteFile = "note-file"
 	flagContactWrap     = "wrap"
 	flagContactAll      = "all"
+	// flagContactDeliver and flagContactDryRun belong to `contact daily`:
+	// --deliver actually posts the daily note; the default is a dry run with
+	// zero side effect, and --dry-run says so explicitly. They are mutually
+	// exclusive.
+	flagContactDeliver = "deliver"
+	flagContactDryRun  = "dry-run"
 )
 
 // errContactNotRecorded maps a deterministically refused contact write to a
@@ -157,6 +166,7 @@ a fresh one.`),
 		newContactSnoozeCmd(),
 		newContactVoidCmd(),
 		newContactDueCmd(),
+		newContactDailyCmd(),
 	)
 	return cmd
 }
@@ -374,4 +384,118 @@ Under --json the view is byte-deterministic for a given Ledger and day.`,
 	cmd.Flags().Bool(flagContactWrap, false, "The Sunday wrap: only the due-this-week and still-open lists")
 	cmd.Flags().Bool(flagContactAll, false, "Include dormant people, each line marked (dormant)")
 	return cmd
+}
+
+// newContactDailyCmd wires `lucid contact daily [--dry-run|--deliver]`: the
+// operator's view of the optional daily note (ADR-0017 §3). It runs the
+// scheduled note's decisions now — the most recent contact_daily.time, the
+// 6-hour window after it, the due view and the fixed render — through the same
+// [contactdaily.Runner] the scheduled periodic uses. A dry run (the default)
+// prints the note or `skipped: <reason>` and touches nothing: no send, no
+// receipt, no channel read, no alert. --deliver posts through the scheduled
+// path, honoring the window and the read-back-verified per-day receipt. It is
+// model-free on both paths: no provider is built, so the names on the note
+// never reach one (P9).
+func newContactDailyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "daily",
+		Short: "Preview the daily check-in note now (dry-run by default)",
+		Long: `daily runs the daily note's decisions now: the most recent
+contact_daily.time at or before now, the 6-hour window after it, and the same
+due view as the Monday post. The note is fixed copy with no model call: today's
+birthdays, then "Still open from before", then "Due this week", with empty
+sections left out. An empty day posts one all-clear line when
+contact_daily.all_clear is true, and otherwise nothing (skipped: nothing-due).
+
+By default it is a dry run: it prints the note it would send, or
+"skipped: <reason>", and sends nothing, writes no receipt and never reads the
+channel. Pass --deliver to post it now through the scheduled path, so it honors
+the window and the per-day receipt exactly as a scheduled fire would — use it
+only in place of a day's scheduled note. --json emits
+{date, would_send, skip_reason, text}.`,
+		Args: cobra.NoArgs,
+		Example: `  # What would today's note say?
+  lucid contact daily
+
+  # The same, machine-readable.
+  lucid contact daily --json
+
+  # Post it now, exactly as the scheduler would.
+  lucid contact daily --deliver`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			deliver, _ := cmd.Flags().GetBool(flagContactDeliver)
+			return runContactDaily(cmd, deliver)
+		},
+	}
+	cmd.Flags().Bool(flagContactDeliver, false, "Post the note (default: dry run with no side effect)")
+	cmd.Flags().Bool(flagContactDryRun, false, "Preview the note without posting it (the default)")
+	cmd.MarkFlagsMutuallyExclusive(flagContactDeliver, flagContactDryRun)
+	return cmd
+}
+
+// contactDailyJSON is the `lucid contact daily --json` shape, identical in both
+// modes: the occurrence's logical date, whether the note would send (dry run)
+// or was sent (--deliver), the skip reason ("" when it sends), and the note
+// text ("" on a skip).
+type contactDailyJSON struct {
+	Date       string `json:"date"`
+	WouldSend  bool   `json:"would_send"`
+	SkipReason string `json:"skip_reason"`
+	Text       string `json:"text"`
+}
+
+// runContactDaily boots the Ledger + router and either previews the daily note
+// (no side effect) or delivers it through the shared [contactdaily.Runner]. The
+// deliver path needs the env-injected Discord transport. With contact_daily
+// off it still runs, warning on stderr that the scheduler will not send it. A
+// runtime error is printed to stderr and exits non-zero.
+func runContactDaily(cmd *cobra.Command, deliver bool) error {
+	r, err := bootedRouter(cmd)
+	if err != nil {
+		return err
+	}
+	cfg := r.Config().ContactDaily
+	if !cfg.Enabled {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: contact_daily.enabled is false — the scheduler will not send the daily note")
+	}
+
+	opts := contactdaily.Options{Store: r.Store(), Config: cfg, Due: r}
+	var out contactdaily.Outcome
+	if deliver {
+		discord, derr := notify.NewDiscordFromEnv()
+		if derr != nil {
+			return emitErr(cmd, fmt.Errorf("lucid contact daily: %w", derr))
+		}
+		opts.Notifier = discord
+		out, err = contactdaily.NewRunner(opts).Fire(cmd.Context(), clockNow())
+	} else {
+		out, err = contactdaily.NewRunner(opts).Preview(cmd.Context(), clockNow())
+	}
+	if err != nil {
+		return emitErr(cmd, fmt.Errorf("lucid contact daily: %w", err))
+	}
+
+	if asJSON, _ := cmd.Flags().GetBool(jsonFlag); asJSON {
+		return writeJSON(cmd.OutOrStdout(), contactDailyJSON{
+			Date:       out.Date,
+			WouldSend:  !out.Skipped,
+			SkipReason: out.SkipReason,
+			Text:       out.Text,
+		})
+	}
+	return renderContactDaily(cmd.OutOrStdout(), out)
+}
+
+// renderContactDaily prints a daily-note outcome for a person: the note (with
+// the delivered id under --deliver), or "skipped: <reason>".
+func renderContactDaily(w io.Writer, o contactdaily.Outcome) error {
+	if o.Skipped {
+		_, _ = fmt.Fprintf(w, "skipped: %s\n", o.SkipReason)
+		return nil
+	}
+	_, _ = fmt.Fprintln(w, o.Text)
+	if o.Delivered {
+		_, _ = fmt.Fprintf(w, "(delivered — message %s)\n", o.MessageID)
+	}
+	return nil
 }

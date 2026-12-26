@@ -920,7 +920,8 @@ Birthdays this week
     "schema",
     "people-redirects",
     "anchors",
-    "chain"
+    "chain",
+    "nudges"
   ],
   "skipped": [
     "repo checks (no checkout found)"
@@ -1201,7 +1202,7 @@ func goldenLedgerAFiles() map[string]string {
 		"engine/witness.json":                        "fa84d726be6cd120ed94f7ce2ac869542240f5246743c1637783ea5a41bd84f2",
 		"insights/.keep":                             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		"links/links.jsonl":                          "bea53299cbc50312720a23246fd3161ff58ebb7066384e00896dee6c6c5eaad5",
-		"lucid.json":                                 "ff4009f14724698a5669e3f1a498619340f44f3ac677cdc46a1d7def1bf3e00a",
+		"lucid.json":                                 "fa48a58350a6c86212a3f704e700065942e9155ce9d87f7df1a2bde4f2d14d0f",
 		"media/2026/07/2026-07-05-photo.jpg":         "1ad209fc1b78306bcb3cd55714fdb7f7a834cffa014fbe3c0c7eb911b5933752",
 		"media/2026/07/2026-07-05-photo.jpg.json":    "af21ea706c8fa9d54b8cdeddd3f608879649400683acee6b03e36c805c35d63d",
 		"observations/2026/07/obs_2026_07_05.jsonl":  "afc6dd95a7d228e99490cd117071112faf49a1cd67046844c7384744fa617fde",
@@ -1434,7 +1435,7 @@ func goldenLedgerBFiles() map[string]string {
 		"engine/storm.json":                         "989830f3a36667a054009e7788ab90c9517b068369403419c51b6fb8c19473fd",
 		"engine/witness.json":                       "fa84d726be6cd120ed94f7ce2ac869542240f5246743c1637783ea5a41bd84f2",
 		"insights/.keep":                            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		"lucid.json":                                "ff4009f14724698a5669e3f1a498619340f44f3ac677cdc46a1d7def1bf3e00a",
+		"lucid.json":                                "fa48a58350a6c86212a3f704e700065942e9155ce9d87f7df1a2bde4f2d14d0f",
 		"observations/2026/07/obs_2026_07_03.jsonl": "51124ebb39a5f937d77b43574411ad90a8a1d31726f8e147ebbeb90d8bffda3d",
 		"observations/config.json":                  "314fc9176f49c52bcb03b80a5f2d1fd145be67ec3133631f4ac773c7de6c9700",
 		"people/.keep":                              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

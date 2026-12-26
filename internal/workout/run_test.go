@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mrz1836/lucid/internal/config"
 	"github.com/mrz1836/lucid/internal/engine"
 	"github.com/mrz1836/lucid/internal/flynode"
 	"github.com/mrz1836/lucid/internal/lucidtest"
@@ -61,8 +62,6 @@ func newRunner(t *testing.T, comp MessageComposer, del Deliverer) (*Runner, *sto
 
 // at builds a UTC instant (the slot mark compares within one location, so UTC is
 // fine). July 20 2026 is a Monday.
-//
-//nolint:unparam // y is kept explicit for fixture readability even though the cases share 2026
 func at(y int, mo time.Month, d, hh, mm int) time.Time {
 	return time.Date(y, mo, d, hh, mm, 0, 0, time.UTC)
 }
@@ -370,7 +369,7 @@ func newRig(t *testing.T, clk clock.Clock) *rig {
 	del := &lucidtest.FakeDeliverer{}
 	comp := &fakeComposer{res: Result{Text: "COMPOSED"}}
 	r := &Runner{compose: comp, deliver: del, store: store, slot: "12:00"}
-	reg := buildRegistry(r, clk)
+	reg := buildRegistry(r, NewFollowupRunner(&fakeObs{}, del, store, config.WorkoutConfig{}), clk)
 
 	driver, err := flywheel.NewSQLiteDriver(db)
 	require.NoError(t, err)
@@ -453,8 +452,20 @@ func TestRun_ReconcilesThenDrainsCleanly(t *testing.T) {
 		}
 		defer func() { _ = sqlDB.Close() }()
 		views, lerr := flywheel.ListPeriodics(context.Background(), db)
-		return lerr == nil && len(views) == 1
-	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the daily periodic")
+		return lerr == nil && len(views) == 2
+	}, 5*time.Second, 25*time.Millisecond, "Run reconciles the daily and follow-up periodics")
+
+	db, sqlDB, err := lucidtest.OpenJobDB(dbPath)
+	require.NoError(t, err)
+	views, err := flywheel.ListPeriodics(context.Background(), db)
+	require.NoError(t, err)
+	_ = sqlDB.Close()
+	require.Len(t, views, 2)
+	assert.Equal(t, slugDaily, views[0].Slug)
+	assert.True(t, views[0].Active)
+	assert.Equal(t, slugFollowup, views[1].Slug)
+	assert.False(t, views[1].Active, "with followup_time unset the follow-up is declared inactive")
+	assert.Equal(t, followupOffCron, views[1].Cron)
 
 	cancel()
 	select {

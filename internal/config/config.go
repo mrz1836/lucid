@@ -145,13 +145,34 @@ const birthdateLayout = "2006-01-02"
 // tripwire marks (those defend the night chain; a workout window is a separate
 // personal choice), so a single configurable local time is the whole scheduling
 // seam (data-model.md §"lucid.json").
+//
+// The three Followup keys add the optional afternoon follow-up — a second,
+// model-free periodic in the workout node that is skipped when a workout is
+// already logged (ADR-0017 §2; workout-module.md §"The follow-up slot").
+// FollowupTime is its local HH:MM mark; empty, the default, turns it off.
+// FollowupWeekdays lists the cron weekdays it runs on (0=Sunday … 6=Saturday);
+// empty means every day, and it is omitted rather than written as null.
+// FollowupTemplate is the opaque path to its message template; empty uses the
+// generic built-in. The template file is never read at load — `lucid validate`
+// (its nudges check) and the fire-time render read it.
 type WorkoutConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Program      string `json:"program"`
-	SlotTime     string `json:"slot_time"`
-	SystemPrompt string `json:"system_prompt"`
-	Template     string `json:"template"`
-	Model        string `json:"model"`
+	Enabled          bool   `json:"enabled"`
+	Program          string `json:"program"`
+	SlotTime         string `json:"slot_time"`
+	SystemPrompt     string `json:"system_prompt"`
+	Template         string `json:"template"`
+	Model            string `json:"model"`
+	FollowupTime     string `json:"followup_time"`
+	FollowupWeekdays []int  `json:"followup_weekdays,omitempty"`
+	FollowupTemplate string `json:"followup_template"`
+}
+
+// FollowupOn reports whether the afternoon follow-up is on: the workout feature
+// is enabled and followup_time is set. It is the one gate the config check, the
+// workout node's periodic and the follow-up verb share, so an off follow-up is
+// never validated, scheduled or sent.
+func (c WorkoutConfig) FollowupOn() bool {
+	return c.Enabled && c.FollowupTime != ""
 }
 
 // Witness-report delivery modes. Preview posts the composed weekly report to the
@@ -278,6 +299,118 @@ func (c ContactWeeklyConfig) validate() error {
 	}
 	if c.Weekday < 0 || c.Weekday > 6 {
 		return fmt.Errorf("config: contact_weekly.weekday %d must be 0 (Sunday) to 6 (Saturday) when contact_weekly.enabled is true", c.Weekday)
+	}
+	return nil
+}
+
+// DefaultContactDailyTime is the contact_daily block's default mark (ADR-0017
+// §3): 07:30, every day.
+const DefaultContactDailyTime = "07:30"
+
+// ContactDailyConfig configures the daily contact note — a fixed, model-free
+// message with today's birthdays, then who is still open from before, then who
+// is due this week, posted to the user's own channel (ADR-0017 §3;
+// usage/contact.md §"The daily note"). Enabled gates the whole node and ships
+// false, so a fresh Ledger never posts it. Time (HH:MM, local) is the daily fire
+// mark, 07:30 by default. AllClear decides an empty day: true posts the one
+// fixed all-clear line, false (the default) posts nothing. Like contact_weekly it
+// is credential-dumb — the note goes only to LUCID_USER_CHANNEL_ID, read from the
+// environment. The block is optional: [Unmarshal] pre-seeds it, so an absent
+// block or key reads the defaults, and an older binary ignores it, because
+// lucid.json decoding is non-strict.
+type ContactDailyConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Time     string `json:"time"`
+	AllClear bool   `json:"all_clear"`
+}
+
+// DefaultContactDaily returns the documented contact_daily defaults: off, on a
+// 07:30 mark, with no all-clear line.
+func DefaultContactDaily() ContactDailyConfig {
+	return ContactDailyConfig{Time: DefaultContactDailyTime}
+}
+
+// OrDefault returns c, or [DefaultContactDaily] when c is the zero value — a
+// config that never carried the block (one built in code rather than loaded).
+// A loaded lucid.json is pre-seeded by [Unmarshal], so a missing block or key
+// already reads its default there.
+func (c ContactDailyConfig) OrDefault() ContactDailyConfig {
+	if c == (ContactDailyConfig{}) {
+		return DefaultContactDaily()
+	}
+	return c
+}
+
+// validate reports whether the contact_daily block is structurally usable: a
+// disabled block always validates, and an enabled one needs a valid HH:MM time,
+// or the config is rejected at load naming the key rather than building a bogus
+// daily cron. There is no clip rule.
+func (c ContactDailyConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if !validClockHM(c.Time) {
+		return fmt.Errorf("config: contact_daily.time %q must be a valid HH:MM when contact_daily.enabled is true", c.Time)
+	}
+	return nil
+}
+
+// The weigh_in block's defaults (ADR-0017 §4): a Saturday (cron weekday 6)
+// 09:00 mark.
+const (
+	DefaultWeighInWeekday = 6
+	DefaultWeighInTime    = "09:00"
+)
+
+// WeighInConfig configures the weigh-in — a weekly, model-free prompt to step on
+// the scale that shows the last weight reading, folded so a voided reading never
+// shows (ADR-0017 §4; usage/weigh-in.md). Enabled gates the whole node and ships
+// false. Weekday (0=Sunday … 6=Saturday) and Time (HH:MM, local) set the weekly
+// fire mark, Saturday 09:00 by default. Template is the opaque path to its
+// message template; empty uses the generic built-in. The template file is never
+// read at load — `lucid validate` (its nudges check) and the fire-time render
+// read it. Like contact_weekly it is credential-dumb: no channel id and no token.
+// The block is optional: [Unmarshal] pre-seeds it, so an absent block or key
+// reads the defaults, and an older binary ignores it, because lucid.json
+// decoding is non-strict.
+type WeighInConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Weekday  int    `json:"weekday"`
+	Time     string `json:"time"`
+	Template string `json:"template"`
+}
+
+// DefaultWeighIn returns the documented weigh_in defaults: off, on a Saturday
+// 09:00 mark, with the generic built-in template.
+func DefaultWeighIn() WeighInConfig {
+	return WeighInConfig{Weekday: DefaultWeighInWeekday, Time: DefaultWeighInTime}
+}
+
+// OrDefault returns c, or [DefaultWeighIn] when c is the zero value — a config
+// that never carried the block (one built in code rather than loaded). A loaded
+// lucid.json is pre-seeded by [Unmarshal], so a missing block or key already
+// reads its default there.
+func (c WeighInConfig) OrDefault() WeighInConfig {
+	if c == (WeighInConfig{}) {
+		return DefaultWeighIn()
+	}
+	return c
+}
+
+// validate reports whether the weigh_in block is structurally usable, exactly as
+// contact_weekly's mark is checked: a disabled block always validates, and an
+// enabled one needs a valid HH:MM time and a real cron weekday (0=Sunday …
+// 6=Saturday), or the config is rejected at load naming the key. The template
+// path is never read here. There is no clip rule.
+func (c WeighInConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if !validClockHM(c.Time) {
+		return fmt.Errorf("config: weigh_in.time %q must be a valid HH:MM when weigh_in.enabled is true", c.Time)
+	}
+	if c.Weekday < 0 || c.Weekday > 6 {
+		return fmt.Errorf("config: weigh_in.weekday %d must be 0 (Sunday) to 6 (Saturday) when weigh_in.enabled is true", c.Weekday)
 	}
 	return nil
 }
@@ -581,6 +714,13 @@ type Config struct {
 	// [Config.Clip] fills an absent block, so a lucid.json written before the
 	// block existed reads the defaults.
 	ContactWeekly ContactWeeklyConfig `json:"contact_weekly"`
+	// ContactDaily gates and schedules the daily contact note (ADR-0017 §3),
+	// and WeighIn the weekly weigh-in (ADR-0017 §4). Both ship off; like
+	// ContactWeekly, [Unmarshal] pre-seeds them and [Config.Clip] fills an
+	// absent block, so a lucid.json written before the blocks existed reads the
+	// defaults.
+	ContactDaily ContactDailyConfig `json:"contact_daily"`
+	WeighIn      WeighInConfig      `json:"weigh_in"`
 	// Anchors carries the anchor kinds' two thresholds (ADR-0013). Like
 	// Gratitude, [Unmarshal] pre-seeds it and [Config.Clip] fills an absent
 	// block, so a lucid.json written before the block existed reads the
@@ -672,6 +812,11 @@ func Default() Config {
 		// pre-filled so the seam is discoverable; flipping enabled is the one
 		// change that turns it on.
 		ContactWeekly: DefaultContactWeekly(),
+		// The daily contact note and the weigh-in ship off too, with their
+		// marks (07:30 daily; Saturday 09:00) pre-filled so each seam is
+		// discoverable; flipping enabled is the one change that turns either on.
+		ContactDaily: DefaultContactDaily(),
+		WeighIn:      DefaultWeighIn(),
 		// The anchor thresholds ship their documented defaults: never miss
 		// twice, and a habit is surfaced as eligible to graduate after 90
 		// accounted days.
@@ -786,6 +931,9 @@ func (c Config) Clip() (Config, []string) {
 	out.Anchors = out.Anchors.OrDefault()
 	// An absent contact_weekly block reads its defaults silently too.
 	out.ContactWeekly = out.ContactWeekly.OrDefault()
+	// So do absent contact_daily and weigh_in blocks.
+	out.ContactDaily = out.ContactDaily.OrDefault()
+	out.WeighIn = out.WeighIn.OrDefault()
 
 	return out, warnings
 }
@@ -836,6 +984,12 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.ContactWeekly.validate(); err != nil {
+		return err
+	}
+	if err := c.ContactDaily.validate(); err != nil {
+		return err
+	}
+	if err := c.WeighIn.validate(); err != nil {
 		return err
 	}
 	if err := c.Anchors.validate(); err != nil {
@@ -922,6 +1076,39 @@ func (c WorkoutConfig) validate() error {
 	if !validClockHM(c.SlotTime) {
 		return fmt.Errorf("config: workout.slot_time %q must be a valid HH:MM when workout.enabled is true", c.SlotTime)
 	}
+	return c.validateFollowup()
+}
+
+// validateFollowup checks the afternoon follow-up's keys, only when the
+// follow-up is on ([WorkoutConfig.FollowupOn]); an off follow-up is inert, so
+// its keys never block a load. followup_time must be a valid HH:MM strictly
+// later than slot_time, so the follow-up always comes after the card, and
+// followup_weekdays must hold real cron weekdays (0=Sunday … 6=Saturday) with no
+// duplicates. Each refusal names its key (error-states.md Nd-9). The template
+// path is never read here. It runs after slot_time is checked, so slot_time is
+// known to parse.
+func (c WorkoutConfig) validateFollowup() error {
+	if !c.FollowupOn() {
+		return nil
+	}
+	follow, err := clockmark.Parse(c.FollowupTime)
+	if err != nil {
+		return fmt.Errorf("config: workout.followup_time %q must be a valid HH:MM, or empty to turn the follow-up off", c.FollowupTime)
+	}
+	slot, err := clockmark.Parse(c.SlotTime)
+	if err != nil || follow.Minutes() <= slot.Minutes() {
+		return fmt.Errorf("config: workout.followup_time %q must be later than workout.slot_time %q", c.FollowupTime, c.SlotTime)
+	}
+	seen := make(map[int]bool, len(c.FollowupWeekdays))
+	for _, d := range c.FollowupWeekdays {
+		if d < 0 || d > 6 {
+			return fmt.Errorf("config: workout.followup_weekdays value %d must be 0 (Sunday) to 6 (Saturday)", d)
+		}
+		if seen[d] {
+			return fmt.Errorf("config: workout.followup_weekdays lists %d more than once", d)
+		}
+		seen[d] = true
+	}
 	return nil
 }
 
@@ -1006,8 +1193,8 @@ func (c Config) Marshal() ([]byte, error) {
 
 // Unmarshal parses lucid.json bytes into a Config. It does not clip or
 // validate — callers decide when to apply [Clip] and [Validate]. The gratitude,
-// anchors and contact_weekly blocks are pre-seeded with their defaults before
-// decoding, so a file written before a block existed — or one that sets only
+// anchors, contact_weekly, contact_daily and weigh_in blocks are pre-seeded with
+// their defaults before decoding, so a file written before a block existed — or one that sets only
 // some of its keys — reads the documented default for every missing key; a
 // missing key is not an out-of-range value, so it raises no clip warning and
 // never rewrites the file.
@@ -1016,6 +1203,8 @@ func Unmarshal(b []byte) (Config, error) {
 		Gratitude:     GratitudeConfig{Match: DefaultGratitudeMatch()},
 		Anchors:       DefaultAnchors(),
 		ContactWeekly: DefaultContactWeekly(),
+		ContactDaily:  DefaultContactDaily(),
+		WeighIn:       DefaultWeighIn(),
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Config{}, fmt.Errorf("config: unmarshal: %w", err)

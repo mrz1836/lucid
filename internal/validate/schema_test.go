@@ -65,6 +65,9 @@ type fakeLedger struct {
 	// failure.
 	chainRaw []byte
 	chainErr error
+	// nudges is the nudge templates the config names; the zero value is a
+	// config with none, so the nudges check has nothing to read.
+	nudges []NudgeTemplate
 }
 
 func (f *fakeLedger) Home() string { return f.home }
@@ -115,6 +118,8 @@ func (f *fakeLedger) ReadAnchorsErr() (engine.AnchorLog, error) {
 func (f *fakeLedger) ReadAnchorEventsErr() (engine.AnchorEventLog, error) {
 	return f.events, f.eventsErr
 }
+
+func (f *fakeLedger) NudgeTemplates() ([]NudgeTemplate, error) { return f.nudges, nil }
 
 func (f *fakeLedger) ReadChainRawErr() ([]byte, error) {
 	switch {

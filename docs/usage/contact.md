@@ -4,18 +4,21 @@
 inside a time frame you choose — "every four weeks or so" — without turning
 friendship into a tracking project. You give a person a **cadence**, you say
 "we talked" when you were in touch, and Lucid keeps one short list of who is
-due. On Monday it can hand you that list for the week; on Sunday you can look at
-who is still open. That is the whole feature.
+due. On Monday it can hand you that list for the week, and each morning a short
+note with the day's birthdays; on Sunday you can look at who is still open. That
+is the whole feature.
 
-The design record is [`../adr/0014-contact-check-ins.md`](../adr/0014-contact-check-ins.md);
+The design record is [`../adr/0014-contact-check-ins.md`](../adr/0014-contact-check-ins.md)
+(the daily note: [`../adr/0017-scheduled-nudges.md`](../adr/0017-scheduled-nudges.md));
 the full verb reference is [`commands.md`](commands.md#contact). All names on
 this page are synthetic.
 
 ## What it is, and what it is not
 
 - **A reminder for you, never a message to a friend.** Lucid never contacts,
-  messages or schedules anything with anyone you track here. The only message it
-  can send is the optional Monday post, to **your own** channel.
+  messages or schedules anything with anyone you track here. The only messages it
+  can send are the optional Monday post and the optional daily note, both to
+  **your own** channel.
 - **No scores.** There are no streaks, no percentages, no "days late", and the
   only status word is "due". Someone you did not get to this week is simply
   still open, and rolls into next Monday's list.
@@ -336,6 +339,121 @@ Here's your week for staying in touch — no rush, the whole week is yours.
 To see what Monday would post without waiting, run `lucid contact due` — the post
 is built from the same two lists.
 
+## The daily note
+
+The daily note is a short morning message with today's birthdays and the two
+check-in lists, posted to your own channel. Like the Monday post it is a fixed,
+model-free template: no model is ever called, so the names on it never reach a
+provider. It ships **off**. Add a `contact_daily` block to `lucid.json`:
+
+```json
+"contact_daily": {
+  "enabled": true,
+  "time": "07:30",
+  "all_clear": true
+}
+```
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `enabled` | bool | Gates the note. Default `false`. |
+| `time` | string | The `HH:MM` local fire mark, every day. Default `"07:30"`. |
+| `all_clear` | bool | What an empty day does: `true` posts one all-clear line, `false` posts nothing. Default `false`. |
+
+An absent block, or an absent key, reads the defaults. When enabled, a `time`
+that is not `HH:MM` is refused at load, naming the key. Like the Monday post, the
+note runs inside `lucid scheduler run` (restart the scheduler after changing the
+block), goes only to your user channel, and the block holds no channel id and no
+token. Turning it on never posts on the spot: the first note goes out at the next
+`time`.
+
+It reads the same lists as the Monday post and `lucid contact due`, in this
+order, with empty sections left out:
+
+1. **🎂 Birthday today** — one line naming everyone whose birthday is observed
+   today, joined by commas. A birthday later this week is left to the Monday post
+   and `lucid contact due`.
+2. **Still open from before** — first of the two lists, so whoever is furthest
+   past their window is read first.
+3. **Due this week**.
+
+```text
+🎂 Birthday today: Jordan Lee — a good day to reach out.
+
+**Still open from before**
+- Alex Kim (every 2 weeks), not logged yet
+
+**Due this week**
+- Sam Rivera (every 4 weeks), last caught up Oct 8
+```
+
+There is no opening line, so the birthday — the one thing that is about today —
+stays on top. "Coming up next week" is left out. Off-limits and dormant people
+never appear, exactly as on the Monday post.
+
+**An empty day.** With no birthday today and nobody in either list:
+
+- `all_clear: true` posts exactly this one line, so you can see the note ran:
+
+  ```text
+  Nobody on your check-in list needs you today — all clear.
+  ```
+
+- `all_clear: false` posts nothing. The scheduler records a quiet `nothing-due`
+  skip, with no message and no alert — the same as the Monday post's empty week.
+  A failed send still alerts, so silence means nothing was due, not that
+  something broke.
+
+The rest follows the Monday post's rules, on a daily rhythm:
+
+- **A long note is capped** at 1900 characters on a line boundary, ending
+  `…plus more in lucid contact due.`
+- **A host asleep at the mark** still gets the note on wake while it is inside
+  **6 hours** of the mark, sent as written. Past that the note is skipped and you
+  get a short alert instead of a morning note at dinner time.
+- **No double posts.** Each delivery writes a per-day receipt
+  (`contacts/daily_receipt.json`); a retry that finds the message already in the
+  channel skips.
+- **Its job store** is its own small, disposable database, separate from the
+  Ledger and from the Monday post's (default `contact-daily.db` under your user
+  config directory; override with `LUCID_CONTACT_DAILY_DB`).
+  `lucid scheduler status` lists it.
+- **Mondays** carry both the daily note and the Monday post when both are on:
+  the post is the week view and the note is the day view. Either can be turned
+  off on its own.
+
+To see what the note would say now:
+
+```sh
+lucid contact daily             # dry run: prints the note, or skipped: <reason>
+lucid contact daily --json      # {date, would_send, skip_reason, text}
+lucid contact daily --deliver   # post it now, exactly as the scheduler would
+```
+
+A dry run sends nothing, writes no receipt and never reads the channel. Outside
+the 6-hour window it reports `past-cutoff`, and an empty day with `all_clear`
+off reports `nothing-due`. `--deliver` posts through the scheduled path — the same
+window, the same receipt — so use it only in place of a day's scheduled note. The
+full failure table, with every alert's exact copy, is
+[`../mvp/error-states.md`](../mvp/error-states.md) §"Scheduled nudges".
+
+### Why the daily note lives in the contact feature
+
+The other place a morning note could live is the morning card of the daily
+[companion](companion.md). That was rejected for three reasons
+([ADR-0017](../adr/0017-scheduled-nudges.md) §3):
+
+- **The morning card is model-phrased.** Putting names in it would hand them to
+  the model provider unless code kept them out of the prompt by hand. Here the
+  contact feature's rule — no model, ever — holds by construction, and a test
+  proves the note's code cannot reach a provider (P9: names never reach a model).
+- **The note keeps its own time.** The card fires at the morning tripwire mark
+  (`06:00` by default), which would move a `07:30` note 90 minutes earlier and tie
+  it to the chain's clock.
+- **The morning card is already the busiest message of the day.** The contact
+  feature already renders these lists without a model, so the note reuses that
+  renderer and leaves the card untouched.
+
 ## Merges, aliases and off-limits people
 
 - **Names resolve to who they mean now**
@@ -363,8 +481,9 @@ is built from the same two lists.
 
 ## A subcommand shadows a literal name
 
-`every`, `pause`, `resume`, `retire`, `snooze`, `void` and `due` are
-subcommands, so `lucid contact due` always runs the due view. The subcommand
+`every`, `pause`, `resume`, `retire`, `snooze`, `void`, `due` and `daily` are
+subcommands, so `lucid contact due` always runs the due view and
+`lucid contact daily` always runs the daily note. The subcommand
 names shadow a person with the same literal name — reach such a person by their
 `person_key`, the same rule `lucid person` follows.
 
@@ -374,7 +493,9 @@ names shadow a person with the same literal name — reach such a person by thei
   `contact`, `person` and `scheduler`.
 - [`../adr/0014-contact-check-ins.md`](../adr/0014-contact-check-ins.md) — the
   design decisions and their reasons.
+- [`../adr/0017-scheduled-nudges.md`](../adr/0017-scheduled-nudges.md) — the
+  daily note, beside the other scheduled one-way nudges.
 - [`../mvp/error-states.md`](../mvp/error-states.md) — every refusal (the `Ct-`
-  rows) and its exact copy.
+  rows) and every daily-note failure (the `Nd-` rows), with their exact copy.
 - [`witness-report.md`](witness-report.md) — the weekly node this one is shaped
   like.

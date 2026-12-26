@@ -380,6 +380,8 @@ node keeps its own small, disposable job database (`LUCID_CONTACT_WEEKLY_DB`),
 separate from the Ledger and the other nodes, and registers exactly one weekly
 periodic (`lucid-contact-weekly`, cron `0 9 * * 1` by default).
 
+The daily note ([ADR-0017](0017-scheduled-nudges.md)) reuses this renderer's line form.
+
 ### 9. The Sunday wrap is a read view
 
 `lucid contact due --wrap [--json]` is the due view with only the two lists:

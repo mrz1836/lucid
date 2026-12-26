@@ -57,13 +57,14 @@ These rules trace directly to
 │   ├── anchors.json        # anchor definitions (label, date, state) — append-only history, v3
 │   ├── anchor_events.json  # anchor event store — kinds, slips, uses, misses, confirms, voids, graduations (append-only)
 │   ├── self.json
+│   ├── companion/          # per-window delivery receipts: receipt_morning.json, receipt_night.json, receipt_workout.json, receipt_workout_followup.json, receipt_weigh_in.json
 │   ├── days/2026/07/day_2026_07_02.json
 │   └── status.json
 ├── observations/           # frozen-envelope events — owned by observations-module.md
 ├── reframes/               # append-only catch→flip inner-work entries + surface_state.json projection — owned by reframes.md
 ├── focus/                   # append-only focus work-ons (+ retirement events) + surface_state.json projection — owned by focus.md
 ├── reps/                    # append-only practice reps (+ retirement events) + surface_state.json projection — owned by reps.md
-├── contacts/                # append-only contact events — cadence, contact, snooze, void — plus weekly_receipt.json; owned by ADR-0014
+├── contacts/                # append-only contact events — cadence, contact, snooze, void — plus weekly_receipt.json (ADR-0014) and daily_receipt.json (ADR-0017)
 ├── retro/                   # append-only retro parking-lot events (park + resolve/defer transitions), folded to open/resolved/deferred items — owned by retro.md
 ├── registries/             # injuries, threads, places, eras, pets, gratitude — same key derivation as people/ — plus wheel (month-keyed, owned by wheel.md)
 ├── links/                  # append-only media↔subject association ledger (links.jsonl)
@@ -477,12 +478,25 @@ The single global config file. Tiny, hand-editable, agent-readable.
     "slot_time": "",
     "system_prompt": "",
     "template": "",
-    "model": ""
+    "model": "",
+    "followup_time": "",
+    "followup_template": ""
   },
   "contact_weekly": {
     "enabled": false,
     "weekday": 1,
     "time": "09:00"
+  },
+  "contact_daily": {
+    "enabled": false,
+    "time": "07:30",
+    "all_clear": false
+  },
+  "weigh_in": {
+    "enabled": false,
+    "weekday": 6,
+    "time": "09:00",
+    "template": ""
   },
   "gratitude": {
     "match": {
@@ -600,6 +614,35 @@ The single global config file. Tiny, hand-editable, agent-readable.
   [`../observations.md`](../observations.md) §3), enable-gated and off by default;
   `~/.lucid/` gains no new top-level tree for the workout module — the program
   file it reads is the operator's, outside the Ledger.
+  Three optional keys add the **afternoon follow-up**, a model-free nudge that
+  is skipped when a workout is already logged
+  ([`workout-module.md`](workout-module.md) §"The follow-up slot",
+  [ADR-0017](../adr/0017-scheduled-nudges.md) §2). `followup_time` is its local
+  `HH:MM` mark (default `""`, which turns it off); `followup_weekdays` lists the
+  cron weekdays it runs on (`0`=Sunday … `6`=Saturday; absent or empty means
+  every day, and it is never written as `null`); `followup_template` is an
+  **opaque per-file path** to its message template (default `""`, the generic
+  built-in). The follow-up is on when `enabled` is true and `followup_time` is
+  non-empty, and only then are the keys checked: `followup_time` must be a valid
+  `HH:MM` strictly later than `slot_time`, and `followup_weekdays` must hold
+  values `0`–`6` with no duplicates, or the config is rejected naming the key.
+  The template file is **never read at load** — `lucid validate` (its `nudges`
+  check) and the fire-time render check it. A typical setup:
+
+  ```json
+  "workout": {
+    "enabled": true,
+    "slot_time": "15:00",
+    "followup_time": "16:00",
+    "followup_weekdays": [1, 2, 3, 4, 5, 6],
+    "followup_template": "/home/you/lucid-prompts/workout-followup.md"
+  }
+  ```
+
+  (the other `workout` keys elided). Its per-day delivery receipt is the
+  companion receipt window `workout_followup`
+  (`engine/companion/receipt_workout_followup.json`); it shares the workout
+  node's job database.
 * `contact_weekly` configures the optional **Monday contact check-in post**
   ([`../usage/contact.md`](../usage/contact.md),
   [ADR-0014](../adr/0014-contact-check-ins.md)) — a fixed, model-free list of
@@ -615,6 +658,39 @@ The single global config file. Tiny, hand-editable, agent-readable.
   contacts it reads live in `~/.lucid/contacts/`, and its per-week delivery
   receipt in `contacts/weekly_receipt.json`; its job database is disposable
   machinery outside the Ledger (`LUCID_CONTACT_WEEKLY_DB`).
+* `contact_daily` configures the optional **daily contact note**
+  ([`../usage/contact.md`](../usage/contact.md),
+  [ADR-0017](../adr/0017-scheduled-nudges.md) §3) — a fixed, model-free note
+  with today's birthdays, then who is still open from before, then who is due
+  this week, posted to the user's own channel. It ships **off**
+  (`enabled: false`). `time` is the local `HH:MM` mark (default `"07:30"`).
+  `all_clear` (default `false`) decides an empty day: `true` posts the one fixed
+  all-clear line, `false` posts nothing. An absent block, or an absent key, reads
+  those defaults; when `enabled` is true, a `time` that is not `HH:MM` is
+  rejected at load, naming the key. Credential-dumb like `contact_weekly`. It
+  reads the same `~/.lucid/contacts/` store. Its per-day delivery receipt is
+  `contacts/daily_receipt.json` — `{date, message_id, channel_id, verified,
+  delivered_at}`, keyed by the occurrence's date and written atomically. Like
+  `weekly_receipt.json` it sits at the root of the contact tree, so the day-shard
+  readers, which walk only `contacts/YYYY/MM/contact_*.jsonl`, never read it.
+  Its job database is disposable machinery outside the Ledger
+  (`LUCID_CONTACT_DAILY_DB`, default `contact-daily.db`).
+* `weigh_in` configures the optional **weigh-in**
+  ([`../usage/weigh-in.md`](../usage/weigh-in.md),
+  [ADR-0017](../adr/0017-scheduled-nudges.md) §4) — a weekly, model-free prompt
+  to step on the scale that shows the last `weight` reading, folded through
+  §"Measurement voids" so a voided reading never shows. It ships **off**
+  (`enabled: false`). `weekday` is the cron weekday of the fire mark (`0`=Sunday
+  … `6`=Saturday, default `6`), `time` the local `HH:MM` mark (default
+  `"09:00"`), and `template` an **opaque per-file path** to its message template
+  (default `""`, the generic built-in), with the placeholders `{{last_weight}}`
+  and `{{last_date}}`. An absent block, or an absent key, reads those defaults;
+  when `enabled` is true, a `time` that is not `HH:MM` or a `weekday` outside
+  `0`–`6` is rejected at load, naming the key. The template file is **never read
+  at load**. Credential-dumb like `contact_weekly`. Its per-occurrence delivery
+  receipt is the companion receipt window `weigh_in`
+  (`engine/companion/receipt_weigh_in.json`); its job database is disposable
+  machinery outside the Ledger (`LUCID_WEIGH_IN_DB`, default `weigh-in.db`).
 * `gratitude.match` tunes how a nightly `lucid gratitude add` decides which
   tally entry a phrase lands on ([`../gratitude.md`](../gratitude.md) §7).
   `tier2_high` / `tier2_margin` and `tier3_high` / `tier3_margin` are each

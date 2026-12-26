@@ -171,17 +171,17 @@ func TestRepCmd_HasSubcommands(t *testing.T) {
 }
 
 // TestContactCmd_HasSubcommands guards the contact command tree: exactly every,
-// pause, resume, retire, snooze, void and due beneath the parent's own capture
-// form, so a dropped registration fails loudly.
+// pause, resume, retire, snooze, void, due and daily beneath the parent's own
+// capture form, so a dropped registration fails loudly.
 func TestContactCmd_HasSubcommands(t *testing.T) {
 	cmd := newContactCmd()
 	got := map[string]bool{}
 	for _, c := range cmd.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"every", "pause", "resume", "retire", "snooze", "void", "due"} {
+	for _, want := range []string{"every", "pause", "resume", "retire", "snooze", "void", "due", "daily"} {
 		assert.Truef(t, got[want], "contact group missing %q", want)
 	}
-	assert.Len(t, got, 7, "contact exposes exactly every, pause, resume, retire, snooze, void, and due")
+	assert.Len(t, got, 8, "contact exposes exactly every, pause, resume, retire, snooze, void, due, and daily")
 	assert.NotNil(t, cmd.RunE, "the bare form is the capture")
 }

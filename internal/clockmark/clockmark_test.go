@@ -145,6 +145,84 @@ func TestParse_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestMostRecentMark pins the occurrence resolver the scheduled nudges key on
+// (ADR-0017 §2): the latest mark at or before now on an allowed weekday,
+// resolved by calendar date so a daylight-saving change never moves its
+// wall-clock time.
+func TestMostRecentMark(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	monSat := []int{1, 2, 3, 4, 5, 6}
+	four := Mark{hour: 16}
+
+	t.Run("today_after_mark", func(t *testing.T) {
+		// Wednesday 2026-07-22 17:30 → today's 16:00.
+		now := time.Date(2026, 7, 22, 17, 30, 0, 0, time.UTC)
+		assert.Equal(t, time.Date(2026, 7, 22, 16, 0, 0, 0, time.UTC), MostRecent(now, four, monSat))
+		assert.Equal(t, time.Date(2026, 7, 22, 16, 0, 0, 0, time.UTC), MostRecent(now, four, nil),
+			"an empty weekday list is every day")
+	})
+
+	t.Run("exactly_at_mark_is_today", func(t *testing.T) {
+		now := time.Date(2026, 7, 22, 16, 0, 0, 0, time.UTC)
+		assert.Equal(t, now, MostRecent(now, four, monSat), "the mark itself is at-or-before now")
+	})
+
+	t.Run("before_mark_uses_previous_day", func(t *testing.T) {
+		// Wednesday 09:00 is before the mark → Tuesday's 16:00.
+		now := time.Date(2026, 7, 22, 9, 0, 0, 0, time.UTC)
+		assert.Equal(t, time.Date(2026, 7, 21, 16, 0, 0, 0, time.UTC), MostRecent(now, four, monSat))
+	})
+
+	t.Run("sunday_resolves_to_saturday", func(t *testing.T) {
+		// Sunday 2026-07-26 at 17:00 under Monday–Saturday → Saturday 2026-07-25 16:00.
+		now := time.Date(2026, 7, 26, 17, 0, 0, 0, time.UTC)
+		require.Equal(t, time.Sunday, now.Weekday())
+		got := MostRecent(now, four, monSat)
+		assert.Equal(t, time.Date(2026, 7, 25, 16, 0, 0, 0, time.UTC), got)
+		assert.Equal(t, time.Saturday, got.Weekday())
+
+		// Monday before the mark walks past Sunday as well.
+		mon := time.Date(2026, 7, 27, 8, 0, 0, 0, time.UTC)
+		assert.Equal(t, time.Date(2026, 7, 25, 16, 0, 0, 0, time.UTC), MostRecent(mon, four, monSat))
+	})
+
+	t.Run("single_weekday_walks_back_a_week", func(t *testing.T) {
+		// A Saturday-only 09:00 mark, asked on Saturday 08:00, is last Saturday.
+		nine := Mark{hour: 9}
+		now := time.Date(2026, 7, 25, 8, 0, 0, 0, time.UTC)
+		assert.Equal(t, time.Date(2026, 7, 18, 9, 0, 0, 0, time.UTC), MostRecent(now, nine, []int{6}))
+	})
+
+	t.Run("invalid_weekdays_ignored", func(t *testing.T) {
+		now := time.Date(2026, 7, 26, 17, 0, 0, 0, time.UTC) // Sunday
+		assert.Equal(t, time.Date(2026, 7, 26, 16, 0, 0, 0, time.UTC), MostRecent(now, four, []int{-1, 9}),
+			"a list holding no valid day reads as every day")
+		assert.Equal(t, time.Date(2026, 7, 25, 16, 0, 0, 0, time.UTC), MostRecent(now, four, []int{7, 6}),
+			"out-of-range values are dropped, the valid ones kept")
+	})
+
+	t.Run("dst_boundary", func(t *testing.T) {
+		// DST starts Sunday 2026-03-08 in New York. Monday 2026-03-09 10:00 EDT,
+		// before the mark, resolves to Sunday 16:00 EDT — the wall-clock 16:00 on
+		// the calendar day, not "24 hours before today's mark".
+		now := time.Date(2026, 3, 9, 10, 0, 0, 0, ny)
+		got := MostRecent(now, four, nil)
+		assert.Equal(t, time.Date(2026, 3, 8, 16, 0, 0, 0, ny), got)
+		assert.Equal(t, 16, got.Hour())
+
+		// DST ends Sunday 2026-11-01. Monday 2026-11-02 10:00 EST resolves to
+		// Sunday 16:00 EST; Saturday's 16:00 EDT across the change is 25 hours
+		// before Sunday's.
+		now = time.Date(2026, 11, 2, 10, 0, 0, 0, ny)
+		got = MostRecent(now, four, nil)
+		assert.Equal(t, time.Date(2026, 11, 1, 16, 0, 0, 0, ny), got)
+		sat := MostRecent(got.Add(-time.Minute), four, nil)
+		assert.Equal(t, time.Date(2026, 10, 31, 16, 0, 0, 0, ny), sat)
+		assert.Equal(t, 25*time.Hour, got.Sub(sat), "calendar-day stepping keeps 16:00 across the change")
+	})
+}
+
 // FuzzParse asserts Parse never panics and that every accepted mark satisfies
 // the type's invariants: in-range fields, Minutes == h*60+m, and a String that
 // re-parses to the same Mark.

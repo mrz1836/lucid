@@ -421,6 +421,10 @@ func (s personLedgerSource) ReadAnchorEventsErr() (engine.AnchorEventLog, error)
 
 func (s personLedgerSource) ReadChainRawErr() ([]byte, error) { return s.a.ReadChainRaw() }
 
+// NudgeTemplates reports no nudge templates: the person-curation sweep never
+// configures one.
+func (s personLedgerSource) NudgeTemplates() ([]validate.NudgeTemplate, error) { return nil, nil }
+
 // PersonRedirect returns the redirect_to of one person record, backing the
 // redirect-graph check; an unreadable/absent record resolves to "".
 func (s personLedgerSource) PersonRedirect(key string) (string, error) {

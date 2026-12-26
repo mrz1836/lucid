@@ -13,6 +13,7 @@ import (
 
 	"github.com/mrz1836/lucid/internal/config"
 	"github.com/mrz1836/lucid/internal/contact"
+	"github.com/mrz1836/lucid/internal/contactdaily"
 	"github.com/mrz1836/lucid/internal/contactweekly"
 	"github.com/mrz1836/lucid/internal/lucidtest"
 	"github.com/mrz1836/lucid/internal/observations"
@@ -354,6 +355,51 @@ func TestContactWeekly_ExcludesDormant(t *testing.T) {
 	assert.NotContains(t, post, "- Sam (every")
 	assert.NotContains(t, post, "Birthdays", "the only birthday this week was the dormant person's")
 	assert.NotContains(t, post, "dormant")
+}
+
+// TestContactDaily_ExcludesDormant: the daily note, driven through the real
+// daily node over the real router, never names a dormant person — not in its
+// lists and not on the birthday line — though the same person, whose birthday
+// is that day, led the note before they went dormant. The node has no --all.
+func TestContactDaily_ExcludesDormant(t *testing.T) {
+	_, a := lucidtest.Ledger(t, lucidtest.NestedHome(), lucidtest.WithEngine())
+	r := New(a)
+	_, err := r.Boot()
+	require.NoError(t, err)
+	samDob := "1991-11-05"
+	created, err := r.PersonCreate(PersonCreateRequest{Name: "Sam", Dob: &samDob, Now: ctAt(time.October, 1)})
+	require.NoError(t, err)
+	sam := created.Record.PersonKey
+	createPerson(t, r, "Sam Rivera")
+	cadence(t, r, "Sam", contact.ActionSet, "4w", ctAt(time.October, 8))
+	cadence(t, r, "Sam Rivera", contact.ActionSet, "1w", ctAt(time.October, 20))
+
+	mark := time.Date(2026, time.November, 5, 7, 30, 0, 0, time.FixedZone("EST", -5*3600)) // Thursday, Sam's birthday
+	beforeView, err := r.ContactDue(mark, false)
+	require.NoError(t, err)
+	beforeNote, ok := contact.RenderDailyNote(beforeView, false)
+	require.True(t, ok)
+	require.True(t, strings.HasPrefix(beforeNote, "🎂 Birthday today: Sam — a good day to reach out."),
+		"their birthday led the note: %q", beforeNote)
+	require.Contains(t, beforeNote, "- Sam (every 4 weeks), not logged yet")
+
+	_, err = r.PersonDormant(PersonDormantRequest{Subject: sam, Now: ctAt(time.November, 1)})
+	require.NoError(t, err)
+
+	del := &lucidtest.FakeDeliverer{}
+	runner := contactdaily.NewRunner(contactdaily.Options{
+		Store: a, Config: config.ContactDailyConfig{Enabled: true, Time: "07:30"}, Due: r, Notifier: del,
+	})
+	out, err := runner.Fire(context.Background(), mark)
+	require.NoError(t, err)
+	require.True(t, out.Delivered, "Sam Rivera is still open, so the note posts")
+	assert.Equal(t, "2026-11-05", out.Date)
+	require.Len(t, del.Sends, 1)
+	note := del.Sends[0].Text
+	assert.Contains(t, note, "- Sam Rivera (every week), not logged yet")
+	assert.NotContains(t, note, "- Sam (every")
+	assert.NotContains(t, note, "Birthday today", "the only birthday today was the dormant person's")
+	assert.NotContains(t, note, "dormant")
 }
 
 // TestLinkAck_DormantLabel: link and attach stay key-only, and their acks mark

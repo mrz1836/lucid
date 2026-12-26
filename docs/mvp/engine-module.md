@@ -134,8 +134,11 @@ model, no new template — so the ceiling below holds unchanged.
 
 **The shared send path's guarantee is *never a silent miss*, not
 exactly-once.** Every autonomous sender (companion, workout slot, weekly
-witness report) runs the same reliability order, whose idempotency turns on the
-delivery receipt and a read-back of the prior message: a read-back that proves
+witness report, the Monday contact post, and the workout follow-up, the daily
+contact note and the weigh-in —
+[ADR-0017](../adr/0017-scheduled-nudges.md)) runs the same reliability order,
+whose idempotency turns on the delivery receipt and a read-back of the prior
+message: a read-back that proves
 the message is gone (a clean `404`) re-sends so the window is never silently
 empty; an *indeterminate* read-back (a transient `5xx`/`429`) holds and lets the
 supervised retry re-probe rather than risk a duplicate; and the one residual

@@ -36,9 +36,10 @@ const (
 // refused it, whether the CLI or the router decided it.
 const workoutAmendVerb = "lucid workout amend"
 
-// Flags on `lucid workout fire`. --deliver actually sends; the default is a
-// dry-run compose with zero side effect. --dry-run is accepted explicitly so a
-// script can be unambiguous; it is mutually exclusive with --deliver.
+// Flags on `lucid workout fire` and `lucid workout followup`. --deliver
+// actually sends; the default is a dry run with zero side effect. --dry-run is
+// accepted explicitly so a script can be unambiguous; it is mutually exclusive
+// with --deliver.
 const (
 	workoutFlagDeliver = "deliver"
 	workoutFlagDryRun  = "dry-run"
@@ -55,7 +56,9 @@ const scaleMax = 10
 // `log` child captures a completed session; the `amend` child corrects a logged
 // session append-only; the `fire` child composes (and
 // optionally delivers) one daily-slot message on demand — the same idempotent,
-// read-back-verified path the scheduled daily slot takes.
+// read-back-verified path the scheduled daily slot takes; the `followup` child
+// previews (and optionally delivers) the model-free afternoon follow-up through
+// the scheduled follow-up's own path.
 func newWorkoutCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "workout",
@@ -77,6 +80,7 @@ the model only phrases it, so the message still renders with the provider down.
 	cmd.AddCommand(newWorkoutLogCmd())
 	cmd.AddCommand(newWorkoutAmendCmd())
 	cmd.AddCommand(newWorkoutFireCmd())
+	cmd.AddCommand(newWorkoutFollowupCmd())
 	return cmd
 }
 
@@ -160,6 +164,120 @@ func runWorkoutFire(cmd *cobra.Command, deliver bool) error {
 		return err
 	}
 	return renderWorkoutFire(cmd.OutOrStdout(), out)
+}
+
+// newWorkoutFollowupCmd wires `lucid workout followup [--dry-run|--deliver]`:
+// the operator's view of the optional afternoon follow-up (ADR-0017 §2). It runs
+// the scheduled follow-up's decisions now — the most recent configured mark, the
+// 3-hour window, the already-logged check and the template — through the same
+// [workout.FollowupRunner] the scheduled periodic uses. A dry run (the default)
+// prints the message or `skipped: <reason>` and touches nothing: no send, no
+// receipt, no channel read, no alert. --deliver posts through the scheduled
+// path, honoring the window and the read-back-verified receipt. The follow-up is
+// model-free on both paths: no provider is built.
+func newWorkoutFollowupCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "followup",
+		Short: "Preview the afternoon workout follow-up now (dry-run by default)",
+		Long: `followup runs the afternoon follow-up's decisions now: the most recent
+configured mark (workout.followup_time on workout.followup_weekdays), the 3-hour
+window after it, the already-logged check (any workout logged on that logical
+date skips it), and the template (workout.followup_template, or the generic
+built-in). It is model-free — the text is a fixed template variant.
+
+By default it is a dry run: it prints the message it would send, or
+"skipped: <reason>", and sends nothing, writes no receipt and never reads the
+channel. Pass --deliver to post it now through the scheduled path, so it honors
+the window and the delivery receipt exactly as a scheduled fire would. --json
+emits {date, would_send, skip_reason, text}.`,
+		Args: cobra.NoArgs,
+		Example: `  # What would the follow-up do now?
+  lucid workout followup
+
+  # The same, machine-readable.
+  lucid workout followup --json
+
+  # Send it now, exactly as the scheduler would.
+  lucid workout followup --deliver`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			deliver, _ := cmd.Flags().GetBool(workoutFlagDeliver)
+			return runWorkoutFollowup(cmd, deliver)
+		},
+	}
+	cmd.Flags().Bool(workoutFlagDeliver, false, "Deliver the follow-up (default: dry run with no side effect)")
+	cmd.Flags().Bool(workoutFlagDryRun, false, "Preview the follow-up without delivering (the default)")
+	cmd.MarkFlagsMutuallyExclusive(workoutFlagDeliver, workoutFlagDryRun)
+	return cmd
+}
+
+// workoutFollowupJSON is the `lucid workout followup --json` shape, identical in
+// both modes: the occurrence's logical date, whether the follow-up would send
+// (dry run) or was sent (--deliver), the skip reason ("" when it sends), and
+// the message text ("" on a skip).
+type workoutFollowupJSON struct {
+	Date       string `json:"date"`
+	WouldSend  bool   `json:"would_send"`
+	SkipReason string `json:"skip_reason"`
+	Text       string `json:"text"`
+}
+
+// runWorkoutFollowup boots the Ledger + router and either previews the
+// follow-up (no side effect) or delivers it through the shared
+// [workout.FollowupRunner]. The deliver path needs the env-injected Discord
+// transport. With the follow-up off it still runs, warning on stderr that the
+// scheduler will not send it.
+func runWorkoutFollowup(cmd *cobra.Command, deliver bool) error {
+	r, err := bootedRouter(cmd)
+	if err != nil {
+		return err
+	}
+	cfg := r.Config().Workout
+	switch {
+	case !cfg.Enabled:
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: workout.enabled is false — the scheduler will not send the follow-up")
+	case !cfg.FollowupOn():
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: workout.followup_time is empty — the scheduler will not send the follow-up")
+	}
+
+	var out workout.FollowupOutcome
+	if deliver {
+		discord, derr := notify.NewDiscordFromEnv()
+		if derr != nil {
+			return emitErr(cmd, fmt.Errorf("lucid workout followup: %w", derr))
+		}
+		out, err = workout.NewFollowupRunner(r.Store(), discord, r.Store(), cfg).Fire(cmd.Context(), clockNow())
+	} else {
+		out, err = workout.NewFollowupRunner(r.Store(), nil, r.Store(), cfg).Preview(cmd.Context(), clockNow())
+	}
+	if err != nil {
+		// The root silences cobra's own error print, so the reason goes to
+		// stderr here — a failed read, template or send never exits 1 silently.
+		return emitErr(cmd, fmt.Errorf("lucid workout followup: %w", err))
+	}
+
+	if asJSON, _ := cmd.Flags().GetBool(jsonFlag); asJSON {
+		return writeJSON(cmd.OutOrStdout(), workoutFollowupJSON{
+			Date:       out.Date,
+			WouldSend:  !out.Skipped,
+			SkipReason: out.SkipReason,
+			Text:       out.Text,
+		})
+	}
+	return renderWorkoutFollowup(cmd.OutOrStdout(), out)
+}
+
+// renderWorkoutFollowup prints a follow-up outcome for a person: the message
+// (with the delivered id under --deliver), or "skipped: <reason>".
+func renderWorkoutFollowup(w io.Writer, o workout.FollowupOutcome) error {
+	if o.Skipped {
+		_, _ = fmt.Fprintf(w, "skipped: %s\n", o.SkipReason)
+		return nil
+	}
+	_, _ = fmt.Fprintln(w, o.Text)
+	if o.Delivered {
+		_, _ = fmt.Fprintf(w, "(delivered — message %s)\n", o.MessageID)
+	}
+	return nil
 }
 
 // renderWorkoutDryRun prints a composed slot message for a person to read,

@@ -35,6 +35,9 @@ func setSchedulerEnv(t *testing.T) {
 	// Likewise the Monday contact post's store, should a test enable it without
 	// pinning its own path.
 	t.Setenv("LUCID_CONTACT_WEEKLY_DB", filepath.Join(t.TempDir(), "contact-weekly-fallback.db"))
+	// And the daily contact note's and the weigh-in's stores.
+	t.Setenv("LUCID_CONTACT_DAILY_DB", filepath.Join(t.TempDir(), "contact-daily-fallback.db"))
+	t.Setenv("LUCID_WEIGH_IN_DB", filepath.Join(t.TempDir(), "weigh-in-fallback.db"))
 }
 
 // slugsIn lists the periodic slugs a job store holds, or nil while the store is
@@ -230,16 +233,18 @@ func TestSchedulerRun_WorkoutEnabled_StartsSlotNode(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runScheduler(ctx, &stderr, dbPath) }()
 
-	// The workout node reconciles its single daily periodic into its own job DB —
-	// proof the config gate started it beside the engine. Both nodes must be up
-	// before the cancel: the two start concurrently, and the workout node reaches
-	// its (single, smaller) store first often enough that canceling on its
-	// periodic alone would routinely interrupt the engine mid-startup and surface a
-	// context-canceled error where this test asserts a clean drain.
+	// The workout node reconciles its two periodics — the daily slot and the
+	// afternoon follow-up (declared inactive while followup_time is unset) — into
+	// its own job DB: proof the config gate started it beside the engine. Both
+	// nodes must be up before the cancel: the two start concurrently, and the
+	// workout node reaches its (smaller) store first often enough that canceling
+	// on its periodics alone would routinely interrupt the engine mid-startup and
+	// surface a context-canceled error where this test asserts a clean drain.
 	require.Eventually(t, func() bool {
-		return len(slugsIn(workoutDB)) == 1 && len(slugsIn(dbPath)) == 3
+		return len(slugsIn(workoutDB)) == 2 && len(slugsIn(dbPath)) == 3
 	}, 15*time.Second, 25*time.Millisecond, "the daemon starts the workout slot node beside the engine")
-	assert.Equal(t, []string{"lucid-workout-daily"}, slugsIn(workoutDB), "the slot node reconciles its own daily periodic")
+	assert.Equal(t, []string{"lucid-workout-daily", "lucid-workout-followup"}, slugsIn(workoutDB),
+		"the slot node reconciles its daily periodic and the follow-up's")
 
 	cancel()
 	select {
@@ -302,6 +307,93 @@ func TestSchedulerRun_ContactWeeklyEnabled_StartsNode(t *testing.T) {
 	}
 }
 
+// enableNudgeBlockInScheduler applies edit to the lucid.json in the LUCID_HOME
+// the scheduler env points at, so a test turns on exactly one nudge block.
+func enableNudgeBlockInScheduler(t *testing.T, edit func(*config.Config)) {
+	t.Helper()
+	home := os.Getenv("LUCID_HOME")
+	require.NotEmpty(t, home, "setSchedulerEnv must run first")
+	a := storage.New(home)
+	_, err := a.Scaffold()
+	require.NoError(t, err)
+
+	cfg, err := a.LoadConfig()
+	require.NoError(t, err)
+	edit(&cfg)
+	require.NoError(t, a.SaveConfig(cfg))
+}
+
+// TestSchedulerStartsNudgeNodes proves the widened engine-only gate: a config
+// whose only enabled block is contact_daily, or only weigh_in, no longer takes
+// the engine-only branch. The daemon starts that node beside the Engine, the
+// node reconciles its one periodic into its own disposable job DB, the other
+// nudge node's store is never created, and a cancel drains the set cleanly.
+func TestSchedulerStartsNudgeNodes(t *testing.T) {
+	cases := []struct {
+		name     string
+		edit     func(*config.Config)
+		envOn    string
+		dbOn     string
+		slug     string
+		envOff   string
+		dbOff    string
+		describe string
+	}{
+		{
+			name: "contact_daily_only_not_engine_only",
+			edit: func(c *config.Config) {
+				c.ContactDaily = config.ContactDailyConfig{Enabled: true, Time: "07:30"}
+			},
+			envOn: "LUCID_CONTACT_DAILY_DB", dbOn: "contact-daily.db", slug: "lucid-contact-daily",
+			envOff: "LUCID_WEIGH_IN_DB", dbOff: "weigh-in.db", describe: "the daily contact node",
+		},
+		{
+			name: "weigh_in_only_not_engine_only",
+			edit: func(c *config.Config) {
+				c.WeighIn = config.WeighInConfig{Enabled: true, Weekday: 6, Time: "09:00"}
+			},
+			envOn: "LUCID_WEIGH_IN_DB", dbOn: "weigh-in.db", slug: "lucid-weigh-in",
+			envOff: "LUCID_CONTACT_DAILY_DB", dbOff: "contact-daily.db", describe: "the weigh-in node",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setSchedulerEnv(t)
+			enableNudgeBlockInScheduler(t, tc.edit)
+			dbPath := filepath.Join(t.TempDir(), "flywheel.db")
+			onDB := filepath.Join(t.TempDir(), tc.dbOn)
+			offDB := filepath.Join(t.TempDir(), tc.dbOff)
+			t.Setenv(tc.envOn, onDB)
+			t.Setenv(tc.envOff, offDB)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			var stderr bytes.Buffer
+			done := make(chan error, 1)
+			go func() { done <- runScheduler(ctx, &stderr, dbPath) }()
+
+			// Both the Engine and the node must be up before the cancel, for the
+			// same reason as the workout test.
+			require.Eventually(t, func() bool {
+				return len(slugsIn(onDB)) == 1 && len(slugsIn(dbPath)) == 3
+			}, 15*time.Second, 25*time.Millisecond, "the daemon starts %s beside the engine", tc.describe)
+			assert.Equal(t, []string{tc.slug}, slugsIn(onDB), "%s reconciles its one periodic", tc.describe)
+
+			cancel()
+			select {
+			case err := <-done:
+				require.NoError(t, err, "a canceled daemon with %s drains cleanly", tc.describe)
+				assert.Empty(t, stderr.String())
+			case <-time.After(10 * time.Second):
+				t.Fatal("scheduler run did not return after cancellation")
+			}
+			_, statErr := os.Stat(offDB)
+			assert.True(t, os.IsNotExist(statErr), "the disabled nudge node's job DB is never created")
+		})
+	}
+}
+
 // TestSchedulerRun_ContactWeeklyDisabled_NoNode is the paired "off → never
 // started" proof: with another node (the workout slot) enabled and
 // contact_weekly left at its shipped default (off), the daemon runs the engine
@@ -323,7 +415,7 @@ func TestSchedulerRun_ContactWeeklyDisabled_NoNode(t *testing.T) {
 	go func() { done <- runScheduler(ctx, &stderr, dbPath) }()
 
 	require.Eventually(t, func() bool {
-		return len(slugsIn(workoutDB)) == 1 && len(slugsIn(dbPath)) == 3
+		return len(slugsIn(workoutDB)) == 2 && len(slugsIn(dbPath)) == 3
 	}, 15*time.Second, 25*time.Millisecond, "the engine and the workout node start")
 	_, statErr := os.Stat(contactDB)
 	assert.True(t, os.IsNotExist(statErr), "with contact_weekly off its job DB is never created")

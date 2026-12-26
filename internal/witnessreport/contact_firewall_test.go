@@ -17,8 +17,8 @@ import (
 // TestWitnessReport_NeverReadsContactData pins the contact check-in firewall
 // (ADR-0014 §10): the friend-facing weekly report never reads contact data,
 // and v1 has no setting to make it. It walks every non-test .go file in this
-// package and asserts none imports the contact core or the Monday contact
-// node and none so much as names "contact"; and it asserts the
+// package and asserts none imports the contact core, the Monday contact node or
+// the daily contact node and none so much as names "contact"; and it asserts the
 // witness_report config block carries no field — by Go name or JSON key — that
 // mentions contact, so no opt-in exists to flip.
 func TestWitnessReport_NeverReadsContactData(t *testing.T) {
@@ -28,6 +28,7 @@ func TestWitnessReport_NeverReadsContactData(t *testing.T) {
 	forbiddenImports := []string{
 		`"github.com/mrz1836/lucid/internal/contact"`,
 		`"github.com/mrz1836/lucid/internal/contactweekly"`,
+		`"github.com/mrz1836/lucid/internal/contactdaily"`,
 	}
 	fset := token.NewFileSet()
 	var scanned int

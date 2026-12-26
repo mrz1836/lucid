@@ -136,7 +136,9 @@ The whole feature is one block, off by default (full schema notes in
   "slot_time": "",
   "system_prompt": "",
   "template": "",
-  "model": ""
+  "model": "",
+  "followup_time": "",
+  "followup_template": ""
 }
 ```
 
@@ -148,10 +150,19 @@ The whole feature is one block, off by default (full schema notes in
 | `system_prompt` | path | The system prompt for the phrasing call — an opaque file, same seam as `program`. |
 | `template` | path | The per-message template for the phrasing call. |
 | `model` | string | Optional. Overrides `provider.model` for the phrasing call; empty inherits the provider default. |
+| `followup_time` | `HH:MM` | Optional. The [follow-up slot](#the-follow-up-slot)'s local mark; empty (the default) turns the follow-up off. |
+| `followup_weekdays` | int list | Optional. Cron weekdays (`0`=Sunday … `6`=Saturday) the follow-up runs on; absent or empty means every day. |
+| `followup_template` | path | Optional. The follow-up's message template, on an opaque path ([ADR-0017](../adr/0017-scheduled-nudges.md) §1); empty uses the generic built-in. |
 
 When `enabled` is `true`, `program`, `system_prompt`, `template` must be
 non-empty and `slot_time` must be a valid `HH:MM`, or the config is
-rejected at load (mirrors `companion`'s validate). **Credential-dumb like
+rejected at load (mirrors `companion`'s validate). The follow-up keys are
+checked only when the follow-up is on (`enabled` and a non-empty
+`followup_time`): `followup_time` must be a valid `HH:MM` strictly later than
+`slot_time`, and `followup_weekdays` must hold values `0`–`6` with no
+duplicates, each refusal naming its key
+([`error-states.md`](error-states.md) Nd-9). The template file is never read
+at load. **Credential-dumb like
 the rest of `lucid.json`:** no channel id, no token, no model API key
 lives here — the channel and harness token stay env-only
 (`LUCID_USER_CHANNEL_ID` / `LUCID_HARNESS_TOKEN`), auth is the vendor
@@ -595,6 +606,59 @@ amendments"; refusals: [`error-states.md`](error-states.md) W-10…W-18.
 The on-demand path composes the same way the slot does: deterministic
 pick, model phrasing over a bounded slice, deterministic render on
 provider outage — the model never changes the pick.
+
+### The follow-up slot
+
+An optional second periodic in the same node: a short, **model-free** nudge
+later in the day asking whether today's workout happened, sent only when
+nothing is logged yet ([ADR-0017](../adr/0017-scheduled-nudges.md) §2). The
+daily card stays model-phrased; the follow-up never is.
+
+* **Configuration and defaults.** `followup_time` (default `""`, off),
+  `followup_weekdays` (default `[]`, every day) and `followup_template`
+  (default `""`, the generic built-in). The follow-up is on when `enabled` is
+  true and `followup_time` is non-empty. A typical setup is `"16:00"` with
+  `[1, 2, 3, 4, 5, 6]`, which builds the cron `0 16 * * 1,2,3,4,5,6` (no
+  Sunday); an empty weekday list builds `0 16 * * *`. Identifiers: queue
+  `lucid-workout`, kind `lucid_workout_followup`, slug
+  `lucid-workout-followup`, in `workout.db` beside the daily slot.
+* **The skip rule.** Before sending, the follow-up reads the last 28 days of
+  observations and folds workout amendments. It is skipped when any `workout`
+  event — a full session or an anchor-only capture — falls on the
+  occurrence's logical date (04:00 rollover). A session re-dated onto today
+  counts on today; one re-dated off today does not. A `body_state` reading
+  alone never counts. A skip sends nothing, alerts nothing, and records
+  `{skipped: true, skip_reason: "workout-logged", date}` on the job run. A
+  failed observation read alerts and sends nothing — the follow-up never
+  nudges without checking.
+* **Occurrence resolution.** Each fire resolves the most recent configured
+  mark at or before now (`clockmark.MostRecent`); the skip rule, the cut-off
+  and the receipt all key off that mark. A catch-up or manual fire on an off
+  day (a Sunday under the Monday–Saturday setup) resolves to the last
+  configured day's mark — with a `16:00` mark, long past its cut-off — so it
+  can never post a "today" follow-up on the wrong day.
+* **The 3-hour cut-off.** A fire inside 3 hours of its mark sends as written,
+  with no late note. Past it the send is skipped and the miss is alerted
+  ([`error-states.md`](error-states.md) Nd-1).
+* **The receipt window.** Idempotency uses the companion receipt window
+  `workout_followup` (`engine/companion/receipt_workout_followup.json`),
+  dated on the occurrence's logical date, through the shared `flynode.Fire`
+  order: one read-back-verified message per logical day.
+* **The sentinel toggle.** With the follow-up off, the periodic is still
+  declared, inactive, under the sentinel cron `0 0 1 1 *`, which the builder
+  never produces. Turning the follow-up back on is therefore always a
+  schedule change, so the job store re-seeds it at the next mark and it never
+  fires on the spot.
+* **The model-free path.** The message is the template's variant for the
+  occurrence's date (`---`-separated variants rotate by logical date),
+  rendered with no values. No provider is built, no prompt is read, and the
+  source files import no provider, agent, compose or model package.
+* **The verb.** `lucid workout followup [--dry-run|--deliver]` runs the same
+  decisions now — a dry run by default, `{date, would_send, skip_reason,
+  text}` under `--json`.
+
+Its failure rows are [`error-states.md`](error-states.md) §"Scheduled
+nudges" (Nd-1 … Nd-10).
 
 ## The message scaffold
 

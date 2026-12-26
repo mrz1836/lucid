@@ -384,7 +384,9 @@ outbound, read-only, allowlisted, audited.
 ## Installing the supervised scheduler
 
 The Engine's whole autonomous surface — the evening bell, the morning
-tripwire, the companion, the weekly witness report — only fires if
+tripwire, the companion, the workout slot, the weekly witness report, the
+Monday contact post, and the workout follow-up, the daily contact note and the
+weigh-in ([ADR-0017](../adr/0017-scheduled-nudges.md)) — only fires if
 `lucid scheduler run` stays alive across reboots and logins. That last
 mile is a three-layer stack, and `lucid scheduler install` lays it down:
 
