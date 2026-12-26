@@ -243,14 +243,16 @@ func runWorkoutFollowup(cmd *cobra.Command, deliver bool) error {
 	if deliver {
 		discord, derr := notify.NewDiscordFromEnv()
 		if derr != nil {
-			return fmt.Errorf("lucid workout followup: %w", derr)
+			return emitErr(cmd, fmt.Errorf("lucid workout followup: %w", derr))
 		}
 		out, err = workout.NewFollowupRunner(r.Store(), discord, r.Store(), cfg).Fire(cmd.Context(), clockNow())
 	} else {
 		out, err = workout.NewFollowupRunner(r.Store(), nil, r.Store(), cfg).Preview(cmd.Context(), clockNow())
 	}
 	if err != nil {
-		return err
+		// The root silences cobra's own error print, so the reason goes to
+		// stderr here — a failed read, template or send never exits 1 silently.
+		return emitErr(cmd, fmt.Errorf("lucid workout followup: %w", err))
 	}
 
 	if asJSON, _ := cmd.Flags().GetBool(jsonFlag); asJSON {

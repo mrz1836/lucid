@@ -158,9 +158,12 @@ func TestWorkoutFollowupCmd_TemplateErrorFails(t *testing.T) {
 	cfg.Workout.FollowupTemplate = filepath.Join(t.TempDir(), "missing.md")
 	require.NoError(t, a.SaveConfig(cfg))
 
-	_, _, err = runRoot(t, BuildInfo{Version: "dev"}, "workout", "followup")
+	_, stderr, err := runRoot(t, BuildInfo{Version: "dev"}, "workout", "followup")
 	require.Error(t, err)
+	assert.Equal(t, 1, exitCodeForError(err), "a template failure is a runtime error")
 	assert.Contains(t, err.Error(), "workout.followup_template")
+	assert.Contains(t, stderr, "lucid workout followup:", "a runtime error is reported on stderr")
+	assert.Contains(t, stderr, "workout.followup_template", "the stderr reason names the key")
 }
 
 // TestWorkoutFollowupCmd_DeliverWithoutEnv_Errors proves --deliver fails loudly
@@ -170,9 +173,10 @@ func TestWorkoutFollowupCmd_DeliverWithoutEnv_Errors(t *testing.T) {
 	t.Setenv("LUCID_HARNESS_TOKEN", "")
 	t.Setenv("LUCID_USER_CHANNEL_ID", "")
 
-	_, _, err := runRoot(t, BuildInfo{Version: "dev"}, "workout", "followup", "--deliver")
+	_, stderr, err := runRoot(t, BuildInfo{Version: "dev"}, "workout", "followup", "--deliver")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "lucid workout followup:")
+	assert.Contains(t, stderr, "lucid workout followup:", "the transport failure is reported on stderr")
 }
 
 // TestWorkoutFollowupCmd_BootError proves the verb surfaces a boot failure
