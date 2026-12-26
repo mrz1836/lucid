@@ -463,3 +463,137 @@ func TestRenderMondayPost_StaysUnderDiscordLimit(t *testing.T) {
 	require.True(t, ok)
 	assert.NotContains(t, short, MondayMoreTail, "a post that fits is never cut")
 }
+
+// TestRenderDailyNote pins the daily note (ADR-0017 §3): today's birthdays on
+// top, then the bold "Still open from before" and "Due this week" lists in the
+// read view's line form, empty sections left out, no opening line, the
+// all-clear line or nothing on an empty day, and the Monday post's cap.
+func TestRenderDailyNote(t *testing.T) {
+	t.Run("order_birthday_open_due", func(t *testing.T) {
+		states, people := docWeek(t)
+		note, ok := RenderDailyNote(Due(states, people, docToday, false), false)
+		require.True(t, ok)
+		assert.Equal(t, `🎂 Birthday today: Jordan Lee — a good day to reach out.
+
+**Still open from before**
+- Alex Kim (every 2 weeks), not logged yet
+
+**Due this week**
+- Sam Rivera (every 4 weeks), last caught up Oct 8`, note)
+		assert.NotContains(t, note, HeadingComingUp, "coming up shows only in the read view")
+		assert.NotContains(t, note, MondayOpening, "the note has no opening line")
+
+		withAllClear, ok := RenderDailyNote(Due(states, people, docToday, false), true)
+		require.True(t, ok)
+		assert.Equal(t, note, withAllClear, "all_clear changes only an empty day")
+	})
+
+	t.Run("several_birthdays_today", func(t *testing.T) {
+		people := index(info(keyJordan, "Jordan Lee", "1990-11-04"), info(keySam, "Sam Rivera", "1985-11-04"))
+		note, ok := RenderDailyNote(Due(nil, people, docToday, false), false)
+		require.True(t, ok)
+		assert.Equal(t, "🎂 Birthday today: Jordan Lee, Sam Rivera — a good day to reach out.", note)
+	})
+
+	t.Run("birthday_this_week_not_today_omitted", func(t *testing.T) {
+		people := index(info(keyJordan, "Jordan Lee", "1990-11-04"), info(keySam, "Sam Rivera", "1990-11-06"))
+		v := Due(nil, people, docToday, false)
+		require.Len(t, v.Birthdays, 2, "the view holds the whole week's birthdays")
+		note, ok := RenderDailyNote(v, false)
+		require.True(t, ok)
+		assert.Equal(t, "🎂 Birthday today: Jordan Lee — a good day to reach out.", note)
+		assert.NotContains(t, note, "Sam Rivera", "a birthday later this week is left to the Monday post")
+
+		later := Due(nil, index(info(keySam, "Sam Rivera", "1990-11-06")), docToday, false)
+		note, ok = RenderDailyNote(later, false)
+		assert.False(t, ok, "a birthday later this week alone posts nothing today")
+		assert.Empty(t, note)
+	})
+
+	t.Run("only_due", func(t *testing.T) {
+		b := newBook(t)
+		b.person(keySam).every("2026-10-08", "4w") // closes Nov 5: due this week
+		note, ok := RenderDailyNote(Due(b.fold(), index(info(keySam, "Sam Rivera", "")), docToday, false), false)
+		require.True(t, ok)
+		assert.Equal(t, "**Due this week**\n- Sam Rivera (every 4 weeks), not logged yet", note)
+	})
+
+	t.Run("only_still_open", func(t *testing.T) {
+		b := newBook(t)
+		b.person(keyAlex).every("2026-10-14", "2w") // closed Oct 28: still open
+		note, ok := RenderDailyNote(Due(b.fold(), index(info(keyAlex, "Alex Kim", "")), docToday, false), false)
+		require.True(t, ok)
+		assert.Equal(t, "**Still open from before**\n- Alex Kim (every 2 weeks), not logged yet", note)
+	})
+
+	t.Run("empty_with_all_clear", func(t *testing.T) {
+		note, ok := RenderDailyNote(Due(nil, nil, docToday, false), true)
+		require.True(t, ok, "an empty day posts the all-clear line when it is on")
+		assert.Equal(t, DailyAllClear, note)
+		assert.Equal(t, "Nobody on your check-in list needs you today — all clear.", note)
+
+		b := newBook(t)
+		b.person(keyJordan).every("2026-10-26", "2w") // closes Nov 9: coming up only
+		note, ok = RenderDailyNote(Due(b.fold(), index(info(keyJordan, "Jordan Lee", "")), docToday, false), true)
+		require.True(t, ok)
+		assert.Equal(t, DailyAllClear, note, "coming up next week alone is an empty day")
+	})
+
+	t.Run("empty_without_all_clear_skips", func(t *testing.T) {
+		note, ok := RenderDailyNote(Due(nil, nil, docToday, false), false)
+		assert.False(t, ok, "an empty day posts nothing without the all-clear line")
+		assert.Empty(t, note)
+
+		b := newBook(t)
+		b.person(keyJordan).every("2026-10-26", "2w") // closes Nov 9: coming up only
+		note, ok = RenderDailyNote(Due(b.fold(), index(info(keyJordan, "Jordan Lee", "")), docToday, false), false)
+		assert.False(t, ok, "coming up next week alone posts nothing")
+		assert.Empty(t, note)
+	})
+
+	t.Run("capped", func(t *testing.T) {
+		v := manyRowsView(80)
+		note, ok := RenderDailyNote(v, false)
+		require.True(t, ok)
+		assert.LessOrEqual(t, len([]rune(note)), MondayPostCap)
+		assert.True(t, strings.HasPrefix(note, DailyBirthdayPrefix+"Jordan Lee"+DailyBirthdayTail+"\n\n**Still open from before**\n- "),
+			"the birthday line stays on top, then the still-open list")
+		assert.True(t, strings.HasSuffix(note, "\n…plus more in lucid contact due."))
+		lines := strings.Split(note, "\n")
+		assert.True(t, strings.HasPrefix(lines[len(lines)-2], "- "), "the cut lands after a whole person line")
+
+		again, _ := RenderDailyNote(v, false)
+		assert.Equal(t, note, again, "the cut is deterministic")
+
+		short, ok := RenderDailyNote(manyRowsView(4), false)
+		require.True(t, ok)
+		assert.NotContains(t, short, MondayMoreTail, "a note that fits is never cut")
+	})
+}
+
+// TestContactCopy_DailyNoteDenyList renders the daily note over full, empty,
+// carried-over and over-long views, with and without the all-clear line, plus
+// its fixed constants, and asserts none carries the ethos deny-list.
+func TestContactCopy_DailyNoteDenyList(t *testing.T) {
+	states, people := docWeek(t)
+	views := []DueView{
+		Due(states, people, docToday, false),
+		Due(nil, nil, docToday, false),
+		Due(states, people, "2026-12-07", false), // weeks on: everyone carried over
+		Due(nil, index(info(keyJordan, "Jordan Lee", "1990-11-04")), docToday, false),
+		manyRowsView(80),
+	}
+	surfaces := []string{DailyBirthdayPrefix, DailyBirthdayTail, DailyAllClear}
+	for _, v := range views {
+		for _, allClear := range []bool{false, true} {
+			if note, ok := RenderDailyNote(v, allClear); ok {
+				surfaces = append(surfaces, note)
+			}
+		}
+	}
+	require.Greater(t, len(surfaces), 8, "every daily-note surface is rendered")
+	for _, s := range surfaces {
+		require.NotEmpty(t, s)
+		assert.Empty(t, shameHits(s), "shame language in daily-note copy: %q", s)
+	}
+}

@@ -18,8 +18,9 @@ import (
 // them; the contact record family is agent-free and reads/writes exclusively
 // through these ops (architecture P3). The tree is the reps/ layout file for
 // file: JSONL day shards sharded by the event's logical day. The Monday post's
-// delivery receipt sits at the tree root (contact_weekly_receipt.go), outside
-// the day shards, so the event stream stays pure.
+// and the daily note's delivery receipts sit at the tree root
+// (contact_weekly_receipt.go, contact_daily_receipt.go), outside the day
+// shards, so the event stream stays pure.
 const (
 	contactDirName    = "contacts"
 	contactFilePrefix = "contact_"
@@ -48,7 +49,7 @@ func (a *Adapter) contactDayPath(date string) (string, error) {
 }
 
 // ScaffoldContacts creates the contacts/ tree. It is idempotent — an existing
-// tree (and everything under it, including the weekly receipt) is left
+// tree (and everything under it, including the receipts) is left
 // untouched (mirroring [Adapter.ScaffoldReps]). The append path also
 // self-creates its parents, so scaffolding is a convenience the router runs
 // before a contact verb, not a precondition for a write.
