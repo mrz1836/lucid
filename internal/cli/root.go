@@ -149,6 +149,7 @@ append-only Ledger under ~/.lucid/.`,
 	root.AddCommand(newReflectCmd())
 	root.AddCommand(newAskCmd())
 	root.AddCommand(newWorkoutCmd())
+	root.AddCommand(newWeighInCmd())
 	root.AddCommand(newInjuryCmd())
 	root.AddCommand(newEraCmd())
 	root.AddCommand(newThreadCmd())
