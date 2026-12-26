@@ -502,6 +502,88 @@ in the messages below are synthetic.
 | Ct-10 | `contact snooze` on a person **without an active cadence**, or one **already snoozed this ISO week** | Reject. A snooze hides an active cadence for the current week only, once per week. | `Alex Kim has no active check-in cadence to snooze. Nothing was saved.` / `Alex Kim is already snoozed this week (contact_2026_11_03_a). Nothing was saved.` | None |
 | Ct-11 | `contact void <id>` naming an **unknown** id, an event that is **already voided**, a `void`, or a **`cadence` event** | Reject. A `void` corrects a `contact` or a `snooze` only. Cadence events are never voided — the dated cadence events *are* the history — so a wrong window or state is corrected with the cadence verbs. | Unknown: `no contact event "contact_2026_10_29_c"`. Already voided: `"contact_2026_10_29_a" is already voided (by "contact_2026_10_30_a")`. A void: `a void can't itself be voided`. A cadence event: `a cadence event is never voided — change it with lucid contact every, pause, resume or retire`. Each ends "Nothing was saved." | None |
 
+### Scheduled nudges (workout follow-up, daily contact note, weigh-in — deterministic, model-free)
+
+These cover the three scheduled one-way nudges
+([ADR-0017](../adr/0017-scheduled-nudges.md)): the workout follow-up
+([`workout-module.md`](workout-module.md) §"The follow-up slot"), the daily
+contact note ([`../usage/contact.md`](../usage/contact.md)) and the weigh-in
+([`../usage/weigh-in.md`](../usage/weigh-in.md)). Each is config-gated, off by
+default, and delivered through the shared `flynode.Fire` order. None calls a
+model, so none has a compose fallback and the Cf rows above never apply: a nudge
+either sends its fixed text or sends nothing and says so. Every alert goes to the
+**user** channel only, best-effort, on a context detached from shutdown; a failed
+alert send logs `alert send failed` at warn and never masks the original failure
+(Cf-6). A template is never read at config load, so no template problem can stop
+the scheduler or another node.
+
+| # | Trigger | System behavior | User-visible message | Disk side effect | Recovery |
+|---|---------|-----------------|----------------------|------------------|----------|
+| Nd-1 | A nudge fires past its cut-off: the occurrence's mark plus **3 hours** (follow-up) or **6 hours** (daily note, weigh-in). The host was asleep, or the scheduler was down. | Skip the send (`past-cutoff`) rather than post a stale reminder, and fire a best-effort alert. The periodic's next run advances. No nudge carries a late note. A dry run reports the same skip and sends nothing — no message, no alert. | The node's cut-off alert (below). | Job store only; no receipt. | Automatic: the next occurrence fires. The dry-run verb shows what it would have sent. |
+| Nd-2 | The follow-up fires inside its cut-off, and a `workout` event already falls on the occurrence's logical date: a session or an anchor-only capture, after the amendment fold (a session re-dated onto that day counts). | Return before the send path: no send, no alert. The job run carries `{skipped: true, skip_reason: "workout-logged", date}`, and the daemon logs `workout follow-up: workout already logged — no nudge` at info. A `body_state` reading alone never counts. | (none — a logged day is designed silence) | Job store only. | (none — designed) |
+| Nd-3 | The daily note fires with no birthday today and nobody in either list, and `contact_daily.all_clear` is `false`. | Return before the send path: no send, no alert. The job run carries `{skipped: true, skip_reason: "nothing-due", date}`, and the daemon logs `contact daily: nothing due — no post` at info. With `all_clear: true` the same day instead posts the one fixed line through the normal send path. | (none). With `all_clear: true`: `Nobody on your check-in list needs you today — all clear.` | Job store only; with `all_clear: true`, the daily receipt on delivery. | (none — designed; `all_clear` chooses) |
+| Nd-4 | The follow-up's or the weigh-in's template path is set, but the file cannot be read at fire time (missing, a directory, no permission). | Send nothing and fire the node's template alert. The rule (`unreadable`), the key and the path go to the supervised daemon log; the alert never quotes the file. `lucid validate` reports the same file as a `nudges` error. The scheduler and every other node keep running. | The node's template alert (below). | Job store only; no receipt. | Fix the path or the file, or clear the key to use the generic default. Run `lucid validate`. The next fire reads the file again — no restart needed. |
+| Nd-5 | The template is readable but refused: an unknown placeholder, a malformed placeholder, an empty variant, a variant over 1,900 characters, or an empty file ([ADR-0017](../adr/0017-scheduled-nudges.md) §1). | **`lucid validate`:** one `error` finding per problem from the `nudges` check — `path` the template file, `line` the template line where there is one, `rule` the rule name, `message` the config key then the reason (below) — and a non-zero exit. The check reads every non-empty template path, enabled or not. **At fire:** as Nd-4 — no send, the template alert, the rule and line in the daemon log. Never a config-load error. | `lucid validate`: e.g. `weigh_in.template: unknown placeholder {{weight_today}} — the weigh-in template takes {{last_weight}} and {{last_date}}`. At fire: the node's template alert. | None. | Edit the template until `lucid validate` is clean; the next fire picks it up. |
+| Nd-6 | The weigh-in fires and no numeric, non-voided `weight` reading exists up to the occurrence's date: none was logged, or every one was voided. | Not a failure. `{{last_weight}}` and `{{last_date}}` render empty, the line holding them is dropped, and the send proceeds. When only the latest reading is voided, the reading before it shows instead (the §"Measurement voids" fold in [`data-model.md`](data-model.md)). | The weigh-in without its last-reading line. | The weigh-in receipt on delivery. | (none — designed) |
+| Nd-7 | A read the nudge depends on fails at fire: the follow-up's observation read, the daily note's due view, or the weigh-in's measurement read. | Send nothing and fire the node's read alert. The follow-up never nudges without checking first, and the other two never post a list or a reading they could not read. The job returns the error into the supervised daemon log. | The node's read alert (below). | Job store only; no receipt. | A transient read recovers at the next occurrence; a persistent one shows in the daemon log and `lucid scheduler status`. |
+| Nd-8 | The send, the read-back verify, the idempotency read-back or the receipt write fails. | Inherits `flynode.Fire`'s alerts: a best-effort alert, and the job returns an error into the supervised daemon log. An indeterminate idempotency read-back (a 5xx, a 429, a transport blip) holds rather than risk a duplicate, and the supervised retry re-probes. A receipt-write failure is the one case where a retry may send again — at most one extra, never a silent miss. | The node's send, verify, guard or receipt alert (below). | Job store; the receipt only once a delivery verifies. | Automatic for a transient failure (the supervised retry or the next occurrence); restore the channel for a persistent one. |
+| Nd-9 | `lucid.json` loads with a nudge key that fails its shape check. The follow-up keys are checked only when `workout.enabled` is true and `followup_time` is non-empty; `contact_daily` and `weigh_in` only when enabled. | Refuse the config at load, naming the key, exactly as every other block does. Template files are never read here. | One of the fixed messages below. | None. | Fix the key; the next load accepts it. |
+| Nd-10 | A re-fire for an occurrence that already delivered — a supervised retry, or a manual `--deliver` after the scheduled send — whose receipt still reads back in the channel. | Idempotent skip (`already-delivered`): no send, no alert. A receipt whose message is provably gone (a clean 404) re-delivers instead, so the occurrence is never silently empty. | (none) | None. | (none — designed) |
+
+**The alert copy (binding).** Every alert below is fixed text: plain and calm,
+naming what happened and pointing at the nudge's dry-run verb, and never saying
+how long anything has gone undone. In the cut-off alerts, `<date>` is the
+occurrence's logical date as `YYYY-MM-DD`.
+
+| Nudge | Site | Alert |
+|-------|------|-------|
+| Workout follow-up | Cut-off (Nd-1) | ``Lucid skipped the workout follow-up for <date> — its sending window had already passed. `lucid workout followup` shows what it would say.`` |
+| Workout follow-up | Template (Nd-4, Nd-5) | ``Lucid could not use the workout follow-up template (workout.followup_template), so the follow-up was not sent. `lucid validate` names the problem; `lucid workout followup` shows what it would say.`` |
+| Workout follow-up | Read (Nd-7) | ``Lucid could not read today's workout log, so the workout follow-up was not sent — it never nudges without checking first. `lucid workout followup` shows what it would say.`` |
+| Workout follow-up | Send (Nd-8) | ``Lucid could not deliver the workout follow-up — it was not sent. `lucid workout followup` shows what it would say.`` |
+| Workout follow-up | Verify (Nd-8) | `Lucid sent the workout follow-up but could not confirm it is in the channel.` |
+| Workout follow-up | Guard (Nd-8) | `Lucid could not confirm the earlier workout follow-up is still posted — not re-sending to avoid a duplicate; it will try again.` |
+| Workout follow-up | Receipt (Nd-8) | `Lucid delivered the workout follow-up but could not record the receipt — a retry may deliver it again; check the channel.` |
+| Daily contact note | Cut-off (Nd-1) | ``Lucid skipped the daily check-in note for <date> — its sending window had already passed. `lucid contact daily` shows today's note any time.`` |
+| Daily contact note | Read (Nd-7) | ``Lucid could not read the check-in lists, so the daily check-in note was not sent. `lucid contact daily` shows today's note any time.`` |
+| Daily contact note | Send (Nd-8) | ``Lucid could not deliver the daily check-in note — it was not sent. `lucid contact daily` shows today's note any time.`` |
+| Daily contact note | Verify (Nd-8) | `Lucid sent the daily check-in note but could not confirm it is in the channel.` |
+| Daily contact note | Guard (Nd-8) | `Lucid could not confirm the earlier daily check-in note is still posted — not re-sending to avoid a duplicate; it will try again.` |
+| Daily contact note | Receipt (Nd-8) | `Lucid delivered the daily check-in note but could not record the receipt — a retry may deliver it again; check the channel.` |
+| Weigh-in | Cut-off (Nd-1) | ``Lucid skipped the weekly weigh-in for <date> — its sending window had already passed. `lucid weigh-in fire` shows what it would say.`` |
+| Weigh-in | Template (Nd-4, Nd-5) | ``Lucid could not use the weigh-in template (weigh_in.template), so the weekly weigh-in was not sent. `lucid validate` names the problem; `lucid weigh-in fire` shows what it would say.`` |
+| Weigh-in | Read (Nd-7) | ``Lucid could not read the weight readings, so the weekly weigh-in was not sent. `lucid weigh-in fire` shows what it would say.`` |
+| Weigh-in | Send (Nd-8) | ``Lucid could not deliver the weekly weigh-in — it was not sent. `lucid weigh-in fire` shows what it would say.`` |
+| Weigh-in | Verify (Nd-8) | `Lucid sent the weekly weigh-in but could not confirm it is in the channel.` |
+| Weigh-in | Guard (Nd-8) | `Lucid could not confirm the earlier weekly weigh-in is still posted — not re-sending to avoid a duplicate; it will try again.` |
+| Weigh-in | Receipt (Nd-8) | `Lucid delivered the weekly weigh-in but could not record the receipt — a retry may deliver it again; check the channel.` |
+
+The daily note has no template, so it has no template alert.
+
+**The template refusal reasons (Nd-5).** A `nudges` finding's message is the
+config key (`workout.followup_template` or `weigh_in.template`), then `: `, then
+one of these fixed reasons:
+
+| Rule | Reason |
+|------|--------|
+| `unknown-placeholder` | `unknown placeholder {{<name>}} — the follow-up template takes no placeholders` (follow-up) / `unknown placeholder {{<name>}} — the weigh-in template takes {{last_weight}} and {{last_date}}` (weigh-in) |
+| `malformed-placeholder` | `malformed placeholder — write {{name}} in lowercase letters and underscores, closed on the same line` |
+| `empty-variant` | `empty variant — remove the extra --- line` |
+| `too-long` | `a variant is over 1,900 characters` |
+| `empty-template` | `the template is empty` |
+| `unreadable` | `cannot read the template file`, then `: ` and the operating-system error |
+
+**The config refusals (Nd-9).** Each is decided at load and names its key; a
+quoted `"<value>"` is the value as written:
+
+* `config: workout.followup_time "<value>" must be a valid HH:MM, or empty to turn the follow-up off`
+* `config: workout.followup_time "<value>" must be later than workout.slot_time "<value>"`
+* `config: workout.followup_weekdays value <n> must be 0 (Sunday) to 6 (Saturday)`
+* `config: workout.followup_weekdays lists <n> more than once`
+* `config: contact_daily.time "<value>" must be a valid HH:MM when contact_daily.enabled is true`
+* `config: weigh_in.time "<value>" must be a valid HH:MM when weigh_in.enabled is true`
+* `config: weigh_in.weekday <n> must be 0 (Sunday) to 6 (Saturday) when weigh_in.enabled is true`
+
 ### Observation corrections and the measurement export (deterministic, agent-free)
 
 These cover [`lucid obs void <obs-id>`](../usage/commands.md#obs-void), the
