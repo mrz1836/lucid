@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/glebarez/go-sqlite v1.23.0
-	github.com/mrz1836/go-flywheel v0.50.0
+	github.com/mrz1836/go-flywheel v0.51.0
 	github.com/mrz1836/go-foundation v0.16.0
 	github.com/mrz1836/go-selfupdate v0.1.8
 	github.com/spf13/cobra v1.10.2

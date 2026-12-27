@@ -133,13 +133,11 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 	if err != nil {
 		return fmt.Errorf("%s: open job db %q: %w", cfg.Pkg, cfg.DBPath, err)
 	}
-	// SQLite is single-writer: pin one connection so the serialized flywheel
-	// claim never races a second writer, matching go-flywheel's own embedder
-	// contract (cmd/flywheel/db.go) and the enforced runner Concurrency 1.
-	sqlDB.SetMaxOpenConns(1)
 	// One executor over the pool serves everything that touches the store: the
 	// migration, the periodics, and both halves of the node. It wraps the pool,
-	// not a transaction, so the runner and the scheduler can begin their own.
+	// not a transaction, so the runner and the scheduler can begin their own, and
+	// their writes take turns in it. The pool keeps its default size: capped at one
+	// connection, a write would wait behind every read, and fail after five seconds.
 	db := flywheel.WrapSQL(sqlDB)
 	// Like the open, the migration finishes even when a stop signal lands during
 	// it: the store is left whole, and the stop is the clean drain that node.Run
@@ -169,7 +167,8 @@ func Boot(ctx context.Context, cfg BootConfig) error {
 			Driver:   driver,
 			Registry: cfg.Registry,
 			Queues:   []string{cfg.Queue},
-			// SQLite is single-writer: one runner claiming every class.
+			// One runner claiming every class, one job at a time: a daemon's sends
+			// never run beside each other.
 			ClaimAnyClass: true,
 			Concurrency:   1,
 			PollInterval:  idlePollInterval,

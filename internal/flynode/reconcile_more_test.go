@@ -32,7 +32,8 @@ func seededStorePath(t *testing.T, slug string, seedAt time.Time) string {
 
 // queryOnlyDB reopens an existing job store with writes disabled at the
 // connection level (PRAGMA query_only), so a SELECT (ListPeriodics) still
-// succeeds while any write (SetPeriodicActive, SkipMissedFires, ResumePeriodic) fails.
+// succeeds while any write (SetPeriodicActive), and any transaction, which takes
+// the write lock as it begins (SkipMissedFires, ResumePeriodic), fails.
 // That isolates the re-arm write failures without corrupting the store or
 // depending on file-mode behavior that is a no-op as root.
 func queryOnlyDB(t *testing.T, path string) flywheel.Executor {
@@ -109,21 +110,21 @@ func TestReconcile_NoFireResetsAnIntervalPeriodic(t *testing.T) {
 	assert.True(t, activeOf(t, db, slug, now), "the interval periodic is armed again")
 }
 
-// TestReconcile_ResumeError_IsPropagated: a pause that cannot be released (here,
-// its cursor is already ahead, so the skip writes nothing and the release is the
-// first write) surfaces the tagged error rather than a repair that never happened.
+// TestReconcile_ResumeError_IsPropagated: a pause that cannot be released (here, a
+// trigger refuses it, while the skip before it goes through) surfaces the tagged
+// error rather than a repair that never happened.
 func TestReconcile_ResumeError_IsPropagated(t *testing.T) {
 	t.Parallel()
 	const slug = "seam-periodic"
 	now := reconcileNow()
-	path := filepath.Join(t.TempDir(), "job.db")
-	seed, seedSQL := openTestStore(t, path)
-	require.NoError(t, MigrateJobStore(t.Context(), seed))
-	seedActive(t, seed, slug, now)
-	require.NoError(t, flywheel.PausePeriodic(ctxAt(now), seed, slug))
-	require.NoError(t, seedSQL.Close())
+	db, _ := newSeamDB(t)
+	seedActive(t, db, slug, now)
+	require.NoError(t, flywheel.PausePeriodic(ctxAt(now), db, slug))
+	_, err := db.Exec(t.Context(), `CREATE TRIGGER refuse_resume BEFORE UPDATE OF paused_at ON job_periodics
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
 
-	_, err := Reconcile(ctxAt(now), queryOnlyDB(t, path), ReconcileOptions{Pkg: "seam", Intended: alwaysActive})
+	_, err = Reconcile(ctxAt(now), db, ReconcileOptions{Pkg: "seam", Intended: alwaysActive})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "seam: resume periodic")
 }
