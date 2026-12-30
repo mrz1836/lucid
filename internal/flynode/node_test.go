@@ -186,7 +186,7 @@ func TestBoot_UpgradesAnOlderStoreInPlace(t *testing.T) {
 	lucidtest.RewindJobStore(t, seed)
 	drift, err := flywheel.InspectSchema(ctx, seed)
 	require.NoError(t, err)
-	require.Len(t, drift, 7, "the fixture lacks exactly the policy and the continuation columns")
+	require.Len(t, drift, 8, "the fixture lacks exactly the policy, continuation, and interrupted columns")
 	require.NoError(t, seedSQL.Close())
 
 	_, db := startNode(t, dbPath, func(ctx context.Context, db flywheel.Executor) error {
