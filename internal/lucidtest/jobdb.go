@@ -39,8 +39,12 @@ func OpenJobDB(dsn string) (flywheel.Executor, *sql.DB, error) {
 // RewindJobStore takes a migrated job store back to the schema go-flywheel
 // v0.46.0 left on disk: job_periodics without the three per-schedule policy
 // columns, jobs with the two barrier columns in place of the three continuation
-// ones, and no record of the migrations that change them. It is the store an
-// upgraded binary finds before the daemon has restarted.
+// ones, job_stats_hourly without its count of interrupted attempts, and no
+// record of the migrations that change them. It is the store an upgraded binary
+// finds before the daemon has restarted.
+//
+// Every migration after the second is forgotten, so each one go-flywheel adds
+// needs its changes undone here, or replaying it fails.
 func RewindJobStore(t *testing.T, db flywheel.Executor) {
 	t.Helper()
 	for _, stmt := range []string{
@@ -54,6 +58,7 @@ func RewindJobStore(t *testing.T, db flywheel.Executor) {
 		`ALTER TABLE job_periodics DROP COLUMN overlap_policy`,
 		`ALTER TABLE job_periodics DROP COLUMN catch_up_policy`,
 		`ALTER TABLE job_periodics DROP COLUMN max_catch_up`,
+		`ALTER TABLE job_stats_hourly DROP COLUMN interrupted`,
 		`DELETE FROM job_schema_migrations WHERE version >= 3`,
 	} {
 		_, err := db.Exec(context.Background(), stmt)
